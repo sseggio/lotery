@@ -67,6 +67,11 @@ def test_generation_analysis_and_probabilities(client):
     assert 0 < pr["expected_value"]["return_excl_jackpot_pct"] < 100
 
 
+def test_cross_site_post_rejected(client):
+    assert client.post("/api/lotto/generate", json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/lotto/generate", json={}, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+
+
 def test_generate_validation(client):
     assert client.post("/api/lotto/generate", json={"n_grids": 0}).status_code == 422
     assert client.post("/api/lotto/generate", json={"slot": 11, "generation_id": 1}).status_code == 422

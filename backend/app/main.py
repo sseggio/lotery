@@ -147,6 +147,10 @@ async def security(request: Request, call_next):
                 ok = False
         if not ok:
             return _with_headers(Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="lotery"'}))
+    # CSRF: browsers send Sec-Fetch-Site; refuse state-changing requests coming from another site
+    # (cached Basic credentials would otherwise be replayed). Non-browser clients send no header.
+    if request.method == "POST" and request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return _with_headers(JSONResponse(status_code=403, content={"detail": "Requête d'origine externe refusée"}))
     if request.method == "POST" and _rate_limited(request.client.host if request.client else "?"):
         return _with_headers(JSONResponse(status_code=429, content={"detail": "Trop de requêtes, patientez une minute."}))
     response = _with_headers(await call_next(request))

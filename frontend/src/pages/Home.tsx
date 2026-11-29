@@ -121,24 +121,29 @@ export default function Home() {
               </span>
             </div>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-muted">
-              {row ? <>Soit 1 chance sur {fmtNum(1 / row.p_at_least_one_prize, 1)}, contre {pct(row.p_at_least_one_prize_independent)} avec {nGrids} grilles prises au hasard. Calcul exact.</> : "Calcul en cours…"}
+              {row ? <>Soit 1 chance sur {fmtNum(1 / row.p_at_least_one_prize, 1)}{nGrids > 1 && <>, contre {pct(row.p_at_least_one_prize_independent)} avec {nGrids} grilles prises au hasard</>}. Tous rangs confondus, petits lots inclus. Calcul exact.</> : "Calcul en cours…"}
             </p>
+            {row && probs.data && (
+              <p className="mt-1 text-xs text-muted tabular">
+                Mise {fmtNum(row.cost_eur, 2)} € · gain moyen hors jackpot {fmtNum(probs.data.expected_value.ev_excl_jackpot_eur * nGrids, 2)} € ({fmtPct(probs.data.expected_value.return_excl_jackpot_pct, 0)} de la mise)
+              </p>
+            )}
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <div className="inline-flex items-center rounded-full border border-border bg-surface-2/80 p-1" role="group" aria-label="Nombre de grilles">
-                <button className="icon-btn h-10 w-10" onClick={() => setNGrids(Math.max(1, nGrids - 1))} disabled={nGrids <= 1} aria-label="Une grille de moins">
+                <button className="icon-btn" onClick={() => setNGrids(Math.max(1, nGrids - 1))} disabled={nGrids <= 1} aria-label="Une grille de moins">
                   <Minus className="h-4 w-4" aria-hidden />
                 </button>
                 <span className="min-w-[7.5rem] text-center text-sm font-semibold tabular">
                   {nGrids} grille{nGrids > 1 ? "s" : ""} · {info ? fmtNum(nGrids * info.price_eur, 2) : "…"} €
                 </span>
-                <button className="icon-btn h-10 w-10" onClick={() => setNGrids(Math.min(maxN, nGrids + 1))} disabled={nGrids >= maxN} aria-label="Une grille de plus">
+                <button className="icon-btn" onClick={() => setNGrids(Math.min(maxN, nGrids + 1))} disabled={nGrids >= maxN} aria-label="Une grille de plus">
                   <Plus className="h-4 w-4" aria-hidden />
                 </button>
               </div>
               <button className="btn-primary" onClick={() => generateAll()} disabled={busy !== null || !s || s.total_draws < 30}>
                 <Dices className={busy === "all" ? "h-4 w-4 animate-spin" : "h-4 w-4"} aria-hidden />
-                {busy === "all" ? "Tirage…" : "Nouveau tirage"}
+                {busy === "all" ? "Génération…" : "Nouvelles grilles"}
               </button>
             </div>
           </div>
@@ -147,7 +152,7 @@ export default function Home() {
           <div>
             <div className="mb-3 flex items-baseline justify-between text-xs text-muted">
               <span>Au moins un gain, selon le nombre de grilles</span>
-              <span className="hidden sm:inline">sans numéro commun</span>
+              <span>sans numéro commun · <span className="inline-block w-3 border-t-2 border-dashed border-muted align-middle" aria-hidden /> au hasard</span>
             </div>
             {!curve ? <Skeleton className="h-44" /> : (
               <div className="flex h-44 items-end gap-2" role="radiogroup" aria-label="Choisir le nombre de grilles">
@@ -158,8 +163,13 @@ export default function Home() {
                       aria-label={`${r.n_grids} grille${r.n_grids > 1 ? "s" : ""} : ${pct(r.p_at_least_one_prize)}`}
                       className="group flex h-full flex-1 flex-col items-center justify-end gap-1.5 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                       <span className={cx("text-[11px] font-semibold tabular", on ? "text-fg" : "text-muted")}>{fmtNum(r.p_at_least_one_prize * 100, 0)}%</span>
-                      <span className={cx("w-full rounded-t-xl transition-all duration-300", on ? "shadow-glow" : "bg-surface-2 group-hover:bg-accent/25")}
-                        style={{ height: `${(r.p_at_least_one_prize / maxP) * 78}%`, ...(on ? { backgroundImage: "linear-gradient(180deg, rgb(var(--accent)), rgb(var(--accent-2)))" } : {}) }} />
+                      <span className={cx("relative w-full rounded-t-xl transition-all duration-300", on ? "shadow-glow" : "bg-accent/25 group-hover:bg-accent/40 dark:bg-accent/35")}
+                        style={{ height: `${(r.p_at_least_one_prize / maxP) * 78}%`, ...(on ? { backgroundImage: "linear-gradient(180deg, rgb(var(--accent)), rgb(var(--accent-2)))" } : {}) }}>
+                        {r.n_grids > 1 && (
+                          <span className="absolute inset-x-0 border-t-2 border-dashed border-fg/50" aria-hidden
+                            style={{ bottom: `${(r.p_at_least_one_prize_independent / r.p_at_least_one_prize) * 100}%` }} />
+                        )}
+                      </span>
                       <span className={cx("text-xs tabular", on ? "font-semibold text-fg" : "text-muted")}>{r.n_grids}</span>
                     </button>
                   );

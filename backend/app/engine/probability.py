@@ -18,6 +18,7 @@ set of grids), and compares them with independent random grids (exact formula).
 from __future__ import annotations
 
 import hashlib
+import threading
 from math import comb
 from typing import Any, Iterator
 
@@ -26,7 +27,14 @@ import numpy as np
 from ..games import Game
 from .data import History
 
-N_SIM = 200_000
+N_SIM = 100_000
+SIM_CHUNK = 20_000   # draws per chunk: peak memory stays around 10 MB per analysis
+# At most 2 simulations at once (CPU / memory bound); the others get a 503 'busy' answer.
+_SIM_SLOTS = threading.BoundedSemaphore(2)
+
+
+class SimulationBusy(RuntimeError):
+    pass
 PRIZE_WINDOW = 208  # draws (~2 years) used for the mean amount of each rank
 
 
@@ -184,7 +192,11 @@ def _simulate_draws(rng: np.random.Generator, game: Game, n: int) -> tuple[np.nd
     """Uniform official draws: (n, H) main indicator, and (n, E) extra/bonus indicator."""
     m = game.main
     take = m.picks + (1 if game.has_bonus else 0)
-    order = np.argsort(rng.random((n, m.size)), axis=1)[:, :take]
+    # argpartition on float32 keys gives a uniform random `take`-subset; sorting those keys
+    # orders it uniformly, so the last one (the bonus) is uniform among the non-drawn numbers.
+    keys = rng.random((n, m.size), dtype=np.float32)
+    part = np.argpartition(keys, take - 1, axis=1)[:, :take]
+    order = np.take_along_axis(part, np.argsort(np.take_along_axis(keys, part, 1), axis=1), 1)
     main = np.zeros((n, m.size), dtype=np.int8)
     np.put_along_axis(main, order[:, : m.picks], 1, axis=1)
     if game.has_bonus:
@@ -193,7 +205,7 @@ def _simulate_draws(rng: np.random.Generator, game: Game, n: int) -> tuple[np.nd
         return main, extra
     e = game.extra
     assert e is not None
-    oe = np.argsort(rng.random((n, e.size)), axis=1)[:, : e.picks]
+    oe = np.argpartition(rng.random((n, e.size), dtype=np.float32), e.picks - 1, axis=1)[:, : e.picks]
     extra = np.zeros((n, e.size), dtype=np.int8)
     np.put_along_axis(extra, oe, 1, axis=1)
     return main, extra
@@ -261,28 +273,50 @@ def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
 
 def _simulate_batch(game: Game, grids: list[tuple[list[int], list[int] | None]], n_sim: int,
                     big_names: list[str]) -> dict[str, Any]:
-    """Seeded Monte-Carlo estimate for grids that share numbers (no closed form used)."""
+    """Seeded Monte-Carlo estimate for grids that share numbers (no closed form used).
+
+    Computed in chunks (bounded memory) and at most two at a time (bounded CPU).
+    """
+    if not _SIM_SLOTS.acquire(blocking=False):
+        raise SimulationBusy("simulation slots busy")
+    try:
+        return _simulate_chunks(game, grids, n_sim, big_names)
+    finally:
+        _SIM_SLOTS.release()
+
+
+def _simulate_chunks(game: Game, grids: list[tuple[list[int], list[int] | None]], n_sim: int,
+                     big_names: list[str]) -> dict[str, Any]:
     n = len(grids)
     m = game.main
     key = [(tuple(sorted(c)), None if e is None else tuple(sorted(e))) for c, e in grids]
     rng = np.random.default_rng(_seed_for(key))
-    main, extra = _simulate_draws(rng, game, n_sim)
-    G = np.zeros((m.size, n), dtype=np.int8)
+    G = np.zeros((m.size, n), dtype=np.int16)
     for j, (c, _e) in enumerate(grids):
         G[np.array(c) - m.low, j] = 1
-    hits = main.astype(np.int16) @ G          # (n_sim, n)
-    if game.has_bonus:
-        xh = extra.astype(np.int16) @ G       # 1 if the grid holds the bonus
-    else:
+    GE = None
+    if not game.has_bonus:
         assert game.extra is not None
-        GE = np.zeros((game.extra.size, n), dtype=np.int8)
+        GE = np.zeros((game.extra.size, n), dtype=np.int16)
         for j, (_c, e) in enumerate(grids):
             GE[np.array(e) - game.extra.low, j] = 1
-        xh = extra.astype(np.int16) @ GE
-    tier = _tier_index(game)[hits, xh]        # (n_sim, n)
-    won = tier >= 0
-    n_won = won.sum(1)
-    big_idx = [game.tier_names.index(t) for t in big_names]
-    return {"method": "simulation", "p_any": float((n_won >= 1).mean()),
-            "p_big": float(np.isin(tier, big_idx).any(1).mean()), "std": float(n_won.std()),
-            "dist": [float((n_won == i).mean()) for i in range(n + 1)]}
+    lut = _tier_index(game)
+    big_idx = np.array([game.tier_names.index(t) for t in big_names])
+    hist = np.zeros(n + 1, dtype=np.int64)
+    big = 0
+    done = 0
+    while done < n_sim:
+        size = min(SIM_CHUNK, n_sim - done)
+        main, extra = _simulate_draws(rng, game, size)
+        hits = main.astype(np.int16) @ G
+        xh = extra.astype(np.int16) @ (G if GE is None else GE)
+        tier = lut[hits, xh]
+        hist += np.bincount((tier >= 0).sum(1), minlength=n + 1)
+        big += int(np.isin(tier, big_idx).any(1).sum())
+        done += size
+    dist = hist / n_sim
+    idx = np.arange(n + 1)
+    mean = float((idx * dist).sum())
+    std = float(np.sqrt(max(float((idx ** 2 * dist).sum()) - mean ** 2, 0.0)))
+    return {"method": "simulation", "p_any": float(1 - dist[0]), "p_big": big / n_sim, "std": std,
+            "dist": [float(x) for x in dist]}

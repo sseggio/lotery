@@ -256,7 +256,14 @@ def batch_analysis(db: Database, game: Game, grids: list[dict[str, Any]]) -> dic
         batch_keys = [k for k in _stats_cache if k[2].startswith("batch:")]
         for k in batch_keys[: max(0, len(batch_keys) - MAX_BATCH_CACHE)]:
             del _stats_cache[k]
-    return _memo(db, game, key, lambda: probability.analyse_batch(game, pairs, means))
+    return _memo(db, game, key, lambda: _analyse(game, pairs, means))
+
+
+def _analyse(game: Game, pairs: list[tuple[list[int], list[int] | None]], means) -> dict[str, Any]:
+    try:
+        return probability.analyse_batch(game, pairs, means)
+    except probability.SimulationBusy as exc:
+        raise Busy("Calcul déjà en cours, réessayez dans quelques secondes.") from exc
 
 
 def generation_dict(db: Database, gen_row, include_inactive: bool = False, analysis: bool = True) -> dict[str, Any]:
@@ -323,7 +330,14 @@ def analyse_grids(db: Database, game: Game, grids: list[tuple[list[int], list[in
         means = _prize_means(db, game)
     except NotFound:
         means = None
-    analysis = probability.analyse_batch(game, pairs, means)
+    # Identical grids are analysed once (the result does not depend on their order); memoised.
+    uniq = sorted({(tuple(c), None if e is None else tuple(e)) for c, e in pairs})
+    with _cache_lock:
+        batch_keys = [k for k in _stats_cache if k[2].startswith("batch:")]
+        for k in batch_keys[: max(0, len(batch_keys) - MAX_BATCH_CACHE)]:
+            del _stats_cache[k]
+    analysis = _memo(db, game, "batch:" + repr(uniq),
+                     lambda: _analyse(game, [(list(c), None if e is None else list(e)) for c, e in uniq], means))
     out = []
     for c, e in pairs:
         r = eng.describe(STRATEGIES["aleatoire"], np.array(c), None if e is None else np.array(e), generated=False)

@@ -11,7 +11,7 @@
   --fg: 14 14 26;
   --muted: 92 94 116;
   --accent: 99 71 232;      /* violet, 6.1:1 on white */
-  --accent-2: 8 145 178;    /* cyan, gradient end */
+  --accent-2: 14 116 144;   /* cyan, gradient end (5.4:1 on white) */
   --accent-fg: 255 255 255;
   --good: 21 122 79;        /* 5.3:1 on white (WCAG AA for small text) */
   --warn: 150 90 5;

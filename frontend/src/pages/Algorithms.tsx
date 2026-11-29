@@ -48,18 +48,18 @@ function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
         <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
           <Card className="min-w-0 p-4 sm:p-5">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[340px] text-sm tabular">
+              <table className="w-full text-sm tabular">
                 <caption className="sr-only">Probabilité et gain moyen par rang</caption>
                 <thead className="text-left text-xs text-muted">
                   <tr><th className="py-2 pr-3 font-medium">Rang</th><th className="pr-3 text-right font-medium">1 chance sur</th>
-                    <th className="pr-3 text-right font-medium">Probabilité</th><th className="text-right font-medium">Gain moyen</th></tr>
+                    <th className="hidden pr-3 text-right font-medium sm:table-cell">Probabilité</th><th className="text-right font-medium">Gain moyen</th></tr>
                 </thead>
                 <tbody>
                   {d.tiers.map((t, i) => (
                     <tr key={t.tier} className="border-t border-border">
                       <td className="py-1.5 pr-3 font-medium">{t.tier}</td>
                       <td className="pr-3 text-right">{fmtInt(Math.round(t.one_in))}</td>
-                      <td className="pr-3 text-right text-muted">{t.probability < 1e-4 ? t.probability.toExponential(2).replace(".", ",") : fmtPct(t.probability * 100, 2)}</td>
+                      <td className="hidden pr-3 text-right text-muted sm:table-cell">{t.probability < 1e-4 ? t.probability.toExponential(2).replace(".", ",") : fmtPct(t.probability * 100, 2)}</td>
                       <td className="text-right">{t.mean_amount_eur == null ? "—" : i === 0 ? "variable" : `${fmtNum(t.mean_amount_eur, t.mean_amount_eur < 100 ? 2 : 0)} €`}</td>
                     </tr>
                   ))}
@@ -267,34 +267,34 @@ function AnalyseMyGrids({ game, info }: { game: string; info?: GameInfo }) {
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Vos grilles">
           {grids.map((g, i) => (
             <button key={i} role="tab" aria-selected={i === active} onClick={() => setActive(i)}
-              className={cx("inline-flex min-h-[40px] items-center gap-2 rounded-full px-4 text-sm font-medium ring-1 ring-inset transition-colors",
+              className={cx("inline-flex min-h-[44px] items-center gap-2 rounded-full px-4 text-sm font-medium ring-1 ring-inset transition-colors",
                 i === active ? "bg-fg text-bg ring-fg" : "bg-surface-2 text-muted ring-border hover:text-fg")}>
               Grille {i + 1}{complete(g) ? <CheckCircle2 className="h-3.5 w-3.5" aria-label="complète" /> : <span className="text-xs tabular">{g.numbers.length}/{k}</span>}
             </button>
           ))}
           {grids.length < 10 && (
-            <button className="btn-ghost min-h-[40px] px-4" onClick={() => { setGrids([...grids, { numbers: [], extras: [] }]); setActive(grids.length); setRes(undefined); }}>
+            <button className="btn-ghost px-4" onClick={() => { setGrids([...grids, { numbers: [], extras: [] }]); setActive(grids.length); setRes(undefined); }}>
               + Ajouter une grille
             </button>
           )}
           {grids.length > 1 && (
-            <button className="min-h-[40px] px-2 text-sm text-muted underline-offset-2 hover:text-bad hover:underline"
+            <button className="min-h-[44px] px-2 text-sm text-muted underline-offset-2 hover:text-bad hover:underline"
               onClick={() => { setGrids(grids.filter((_, i) => i !== active)); setActive(Math.max(0, active - 1)); setRes(undefined); }}>
               Supprimer la grille {active + 1}
             </button>
           )}
         </div>
 
-        <div className="mt-4 grid grid-cols-9 gap-1.5 sm:grid-cols-[repeat(15,minmax(0,1fr))]" role="group" aria-label={`Numéros de la grille ${active + 1}`}>
+        <div className="mt-4 grid grid-cols-7 gap-1.5 sm:grid-cols-[repeat(15,minmax(0,1fr))]" role="group" aria-label={`Numéros de la grille ${active + 1}`}>
           {Array.from({ length: info.main.high }, (_, i) => i + 1).map((n) => {
             const on = cur.numbers.includes(n);
             return (
               <button key={n} onClick={() => update({ numbers: toggle(cur.numbers, n, k) })} aria-pressed={on}
                 title={usedElsewhere.has(n) ? "Déjà dans une autre de vos grilles" : undefined}
-                className={cx("relative aspect-square min-h-[34px] rounded-xl text-xs font-semibold tabular ring-1 ring-inset transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                  on ? "bg-accent text-accent-fg ring-accent" : "bg-surface-2 text-muted ring-border hover:text-fg")}>
+                className={cx("relative aspect-square min-h-[44px] rounded-xl text-xs font-semibold tabular ring-1 ring-inset transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  on ? "bg-accent text-accent-fg ring-accent" : usedElsewhere.has(n) ? "bg-surface-2 text-muted ring-2 ring-warn/70" : "bg-surface-2 text-muted ring-border hover:text-fg")}>
                 {n}
-                {usedElsewhere.has(n) && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-warn" aria-hidden />}
+                {usedElsewhere.has(n) && <><span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-warn" aria-hidden /><span className="sr-only"> (déjà dans une autre grille)</span></>}
               </button>
             );
           })}
@@ -308,7 +308,7 @@ function AnalyseMyGrids({ game, info }: { game: string; info?: GameInfo }) {
             ))}
           </div>
         )}
-        <p className="mt-2 text-xs text-muted"><span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-warn align-middle" aria-hidden />numéro déjà présent dans une autre de vos grilles</p>
+        <p className="mt-2 text-xs text-muted"><span className="mr-1 inline-block h-3 w-3 rounded ring-2 ring-warn/70 align-middle" aria-hidden />contour orange : numéro déjà présent dans une autre de vos grilles</p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button className="btn-primary" disabled={!ready || busy} onClick={run}>{busy ? "Calcul…" : `Analyser ${grids.length > 1 ? `mes ${grids.length} grilles` : "ma grille"}`}</button>
           <button className="btn-ghost" onClick={() => { setGrids([{ numbers: [], extras: [] }]); setActive(0); setRes(undefined); }}>Tout effacer</button>

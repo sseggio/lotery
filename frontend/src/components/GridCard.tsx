@@ -4,9 +4,10 @@ import { Grid } from "../lib/api";
 import { Balls, Card, cx } from "./ui";
 
 // One hue per grid of the series (decorative only: the grid number is always written).
-const HUES = ["#7c5cff", "#0ea5c6", "#f59e0b", "#ec4899", "#10b981", "#6366f1", "#ef4444"];
+// Tailwind -700 shades: white text on them is >= 4.5:1 (WCAG AA).
+const HUES = ["#6d28d9", "#0e7490", "#b45309", "#be185d", "#047857", "#4338ca", "#b91c1c"];
 
-export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false }: {
+export function GridCard({ grid, onRegenerate, onFavorite, busy }: {
   grid: Grid; onRegenerate?: () => void; onFavorite?: (fav: boolean) => void; busy?: boolean; compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -21,7 +22,7 @@ export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false
   }
 
   return (
-    <Card className={cx("group relative flex flex-col overflow-hidden transition duration-200 hover:-translate-y-0.5 hover:shadow-glow/20", busy && "opacity-60")}>
+    <Card className={cx("relative flex flex-col overflow-hidden transition-opacity", busy && "opacity-60")}>
       <span className="pointer-events-none absolute inset-x-0 top-0 h-1" style={{ background: hue }} aria-hidden />
       <div className="flex items-center justify-between gap-2 px-4 pt-4 sm:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -49,7 +50,7 @@ export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false
       </div>
 
       <div className="px-4 pb-1 pt-4 sm:px-5">
-        <Balls key={grid.id} numbers={grid.numbers} extras={grid.extras} size={compact ? "md" : "lg"} label={`Grille ${grid.slot}`} />
+        <Balls key={grid.id} numbers={grid.numbers} extras={grid.extras} size="md" label={`Grille ${grid.slot}`} />
       </div>
 
       <div className="mt-auto px-2 pb-2 pt-2">
