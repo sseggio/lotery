@@ -18,7 +18,7 @@ from .db import Database
 from .engine import backtest as bt
 from .engine import popularity, probability, stats
 from .engine.data import History, load_history
-from .engine.generator import LEGACY_LABELS, SLOTS, STRATEGIES, Engine, excluded_fraction, generate_grids
+from .engine.generator import LEGACY_LABELS, STRATEGIES, Engine, generate_grids
 from .games import GAMES, Game
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,6 @@ class BadRequest(AppError):
 # Backtest parameters are whitelisted: bounded CPU cost and bounded cache size.
 BACKTEST_DRAWS = (50, 100, 200, 300)
 BACKTEST_GRIDS = (5, 10, 20)
-BACKTEST_BALANCES = (0.0, 0.25, 0.5, 0.75, 1.0)
 MAX_GENERATIONS_KEPT = 500
 MAX_BATCH_CACHE = 200
 
@@ -271,7 +270,6 @@ def generation_dict(db: Database, gen_row, include_inactive: bool = False, analy
         "game": gen_row["game"],
         "created_at": gen_row["created_at"],
         "balance": gen_row["balance"],
-        "excluded_pct": round(excluded_fraction(gen_row["balance"]) * 100, 1),
         "last_draw_id": gen_row["last_draw_id"],
         "last_draw_date": last[0]["draw_date"] if last else None,
         "n_draws_used": gen_row["n_draws_used"],
@@ -280,24 +278,30 @@ def generation_dict(db: Database, gen_row, include_inactive: bool = False, analy
     }
 
 
-def new_generation(db: Database, game: Game, balance: float) -> dict[str, Any]:
+def new_generation(db: Database, game: Game, n_grids: int = 4) -> dict[str, Any]:
     h, eng = engine_for(db, game)
-    grids = generate_grids(eng, balance, seed=secrets.randbits(63))
-    gid = db.create_generation(game.key, balance, int(h.ids[-1]), len(h))
+    if not 1 <= n_grids <= eng.max_grids():
+        raise BadRequest(f"Entre 1 et {eng.max_grids()} grilles pour qu'elles restent sans numéro commun")
+    grids = generate_grids(eng, seed=secrets.randbits(63), n_grids=n_grids)
+    # The `balance` column is a leftover of the former anti-sharing setting (stored as 1 = pure random).
+    gid = db.create_generation(game.key, 1.0, int(h.ids[-1]), len(h))
     for slot, g in grids.items():
         db.insert_grid(gid, slot, g)
     db.prune_generations(game.key, MAX_GENERATIONS_KEPT)
     return generation_dict(db, db.get_generation(gid))
 
 
-def regenerate_slot(db: Database, game: Game, generation_id: int, slot: int, balance: float) -> dict[str, Any]:
+def regenerate_slot(db: Database, game: Game, generation_id: int, slot: int) -> dict[str, Any]:
     gen = db.get_generation(generation_id)
     if gen is None or gen["game"] != game.key:
         raise NotFound("Génération introuvable")
+    rows = db.grids_for_generation(generation_id)
+    if slot not in {r["slot"] for r in rows}:
+        raise NotFound("Grille introuvable dans cette génération")
     h, eng = engine_for(db, game)
     existing = {r["slot"]: (json.loads(r["numbers"]), json.loads(r["extras"]) if r["extras"] else None)
-                for r in db.grids_for_generation(generation_id)}
-    res = generate_grids(eng, balance, seed=secrets.randbits(63), existing=existing, only_slot=slot)
+                for r in rows}
+    res = generate_grids(eng, seed=secrets.randbits(63), existing=existing, only_slot=slot)
     db.insert_grid(generation_id, slot, res[slot])
     return generation_dict(db, db.get_generation(generation_id))
 
@@ -311,24 +315,33 @@ def history(db: Database, game: Game, limit: int, offset: int) -> list[dict[str,
     return [generation_dict(db, r, analysis=False) for r in db.generations(game.key, limit, offset)]
 
 
-def score_user_grid(db: Database, game: Game, numbers: list[int], extras: list[int] | None,
-                    balance: float) -> dict[str, Any]:
+def analyse_grids(db: Database, game: Game, grids: list[tuple[list[int], list[int] | None]]) -> dict[str, Any]:
+    """Chances of a user's own set of grids, with the description of each grid."""
     _, eng = engine_for(db, game)
-    c = np.array(sorted(numbers)).reshape(1, -1)
-    e = None if extras is None else np.array(sorted(extras)).reshape(1, -1)
-    s = eng.score(c, e)
-    res = eng.result(STRATEGIES["aleatoire"], balance, c[0], None if e is None else e[0], s, 0, None)
-    res["details"]["strategy_label"] = "Votre grille"
-    res["details"]["strategy_description"] = "Grille saisie à la main, analysée avec le même modèle."
+    pairs = [(sorted(c), None if e is None else sorted(e)) for c, e in grids]
+    try:
+        means = _prize_means(db, game)
+    except NotFound:
+        means = None
+    analysis = probability.analyse_batch(game, pairs, means)
+    out = []
+    for c, e in pairs:
+        r = eng.describe(STRATEGIES["aleatoire"], np.array(c), None if e is None else np.array(e), generated=False)
+        r["details"]["strategy_label"] = "Votre grille"
+        r["details"]["strategy_description"] = "Grille saisie à la main."
+        out.append(r)
+    res: dict[str, Any] = {"analysis": analysis, "grids": out}
+    # Backwards compatible fields of the former single-grid /score endpoint.
+    res.update({k: out[0][k] for k in ("numbers", "extras", "stat_score", "anti_score", "global_score", "details")})
     return res
 
 
 # ---- backtest -----------------------------------------------------------
-def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int, balance: float,
+def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int,
              wait: bool = False) -> dict[str, Any]:
-    if n_test not in BACKTEST_DRAWS or grids_per_draw not in BACKTEST_GRIDS or balance not in BACKTEST_BALANCES:
+    if n_test not in BACKTEST_DRAWS or grids_per_draw not in BACKTEST_GRIDS:
         raise BadRequest("Paramètres de backtest non autorisés")
-    key = f"{game.key}:backtest:v2:{_last_id(db, game)}:{n_test}:{grids_per_draw}:{balance:.2f}"
+    key = f"{game.key}:backtest:v3:{_last_id(db, game)}:{n_test}:{grids_per_draw}"
     cached = db.cache_get(key)
     if cached:
         return cached
@@ -341,7 +354,7 @@ def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int, balance
             return cached
         h = load_history(db, game)
         try:
-            res = bt.run_backtest(h, n_test=n_test, grids_per_draw=grids_per_draw, balance=balance)
+            res = bt.run_backtest(h, n_test=n_test, grids_per_draw=grids_per_draw)
         except ValueError as exc:
             raise BadRequest("Historique insuffisant pour ce backtest") from exc
         res["computed_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -353,7 +366,7 @@ def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int, balance
 
 def strategies_info() -> list[dict[str, Any]]:
     return [{"key": s.key, "label": s.label, "description": s.description,
-             "slot": None if s.key not in SLOTS else 0} for s in STRATEGIES.values()] + [
+             "slot": 0 if s.key == "couverture" else None} for s in STRATEGIES.values()] + [
         {"key": k, "label": v, "description": "Méthode retirée (maximisait des fréquences passées).", "slot": None}
         for k, v in LEGACY_LABELS.items()]
 
@@ -370,5 +383,7 @@ def probabilities(db: Database, game: Game) -> dict[str, Any]:
             "p_any_prize": probability.p_any_prize(game),
             "expected_value": ev,
             "prize_window_draws": probability.PRIZE_WINDOW,
+            "max_grids": probability.max_disjoint(game),
+            "coverage_curve": probability.coverage_curve(game),
         }
     return _memo(db, game, "probabilities", compute)

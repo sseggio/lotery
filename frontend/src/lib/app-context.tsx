@@ -10,8 +10,9 @@ interface AppCtx {
   info: GameInfo | undefined;
   games: GameInfo[];
   strategies: StrategyInfo[];
-  balance: number;
-  setBalance: (b: number) => void;
+  /** Number of grids per series (1..max_grids of the game). */
+  nGrids: number;
+  setNGrids: (n: number) => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
   /** Incremented after a successful sync so pages refetch. */
@@ -23,7 +24,7 @@ const Ctx = createContext<AppCtx | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [game, setGame] = useLocalStorage<GameKey>("lotery.game", "lotto");
-  const [balance, setBalance] = useLocalStorage<number>("lotery.balance", 0.5);
+  const [nGrids, setNGrids] = useLocalStorage<number>("lotery.ngrids", 4);
   const [theme, setTheme] = useLocalStorage<Theme>("lotery.theme", "system");
   const [dataVersion, setDataVersion] = useLocalStorage<number>("lotery.v", 0);
   const meta = useAsync(() => api.games(), []);
@@ -34,19 +35,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     else root.setAttribute("data-theme", theme);
   }, [theme]);
 
+  const info = meta.data?.games.find((g) => g.key === game);
   const value = useMemo<AppCtx>(() => ({
     game: game === "euromillions" ? "euromillions" : "lotto",
     setGame,
-    info: meta.data?.games.find((g) => g.key === game),
+    info,
     games: meta.data?.games ?? [],
     strategies: meta.data?.strategies ?? [],
-    balance: Math.min(1, Math.max(0, Number(balance) || 0.5)),
-    setBalance,
+    nGrids: Math.min(info?.max_grids ?? 10, Math.max(1, Math.round(Number(nGrids)) || 4)),
+    setNGrids,
     theme,
     setTheme,
     dataVersion,
     bumpData: () => setDataVersion(dataVersion + 1),
-  }), [game, setGame, meta.data, balance, setBalance, theme, setTheme, dataVersion, setDataVersion]);
+  }), [game, setGame, meta.data, info, nGrids, setNGrids, theme, setTheme, dataVersion, setDataVersion]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

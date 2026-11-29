@@ -1,32 +1,30 @@
-"""Grid generation: uniform randomness, coverage, and a bounded anti-sharing filter.
+"""Grid generation: the series with the best chances for its cost.
 
-Why the previous generator was wrong
-------------------------------------
-It *maximised* history-based percentiles (frequency, trend) and then picked
-among the top 1 % of candidates. Since those indicators only change once per
-draw, the same "hot" numbers came back in most grids (one number was in 76 %
-of the "frequency" grids instead of 13 %), and some numbers never appeared.
-Worse, the objective it maximised has no predictive value: draws are
-independent and every combination has the same probability.
+What can be optimised
+---------------------
+Every combination has exactly the same probability of being drawn, and draws
+are independent: no history-based method (frequency, trend, overdue numbers)
+predicts the next draw. The one lever on the player's chances is the
+*structure of a series*: the expected number of prizes is n * P(prize) whatever
+the grids, but grids that share numbers win and lose together. Pairwise
+disjoint grids maximise P(at least one prize) for a given number of grids
+(Lotto, 4 grids: 36.06 % vs 32.55 % for random grids; see probability.py,
+computed exactly).
 
-What the generator does now (see docs/CADRAGE.md, "Probabilités")
------------------------------------------------------------------
-1. **Uniform randomness** — every grid is drawn uniformly at random with a
-   cryptographically seeded generator. No number is favoured because of its
-   past frequency.
-2. **Coverage** — the 4 grids of a series never share a number (Lotto: 24
-   distinct numbers out of 45; EuroMillions: 20 numbers and 8 stars). The
-   expected number of prizes is unchanged, but P(at least one prize) is higher
-   and the risk is spread (see probability.py).
-3. **Anti-sharing filter** — combinations among the `excluded` share estimated
-   to be the *most played* (dates <= 31, sequences, slip patterns, last draw...)
-   are rejected; the grid is uniform among the others. This only raises the
-   expected share of a prize. The filter is deliberately bounded (30 % max):
-   chasing the least popular combinations concentrates the grids on a few
-   numbers for a gain of a few percent, on a noisy estimate.
+What the generator does
+-----------------------
+A series of n grids (1 to the maximum that can be disjoint: 7 for Lotto, 6 for
+EuroMillions) is a uniformly random partition: a random permutation of the
+numbers (and of the stars) cut into n grids, from a cryptographically seeded
+generator. Every number has the same chance to be in a series, every grid
+position follows the same law, and any disjoint series has the same exact
+chances, so there is nothing else to optimise.
 
 History-based strategies (frequency, trend, overdue) are kept only as
 *controls* in the backtest, where they are sampled with a mild tilt.
+
+The first version maximised past frequencies and returned the same numbers in
+most grids (number 4 in 76 % of the "frequency" grids); see docs/CADRAGE.md.
 """
 from __future__ import annotations
 
@@ -52,8 +50,8 @@ class Strategy:
 
 STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
     Strategy("couverture", "Hasard couvrant", None,
-             "Tirage uniforme (graine cryptographique), sans numéro commun aux autres grilles de la série, "
-             "hors des combinaisons estimées les plus jouées."),
+             "Partition aléatoire uniforme (graine cryptographique) : aucune grille ne partage de numéro "
+             "avec une autre, ce qui maximise la probabilité d'au moins un gain pour le même prix."),
     Strategy("aleatoire", "Aléatoire uniforme (référence)", None,
              "Tirage parfaitement aléatoire et indépendant : base de comparaison de toutes les méthodes."),
     Strategy("frequence", "Numéros fréquents (témoin)", "freq",
@@ -64,22 +62,13 @@ STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
              "Favorise les numéros absents depuis longtemps. Témoin : l'idée qu'ils « doivent » sortir est une illusion."),
 )}
 
-SLOTS = ("couverture",) * 4
+DEFAULT_GRIDS = 4
+SLOTS = ("couverture",) * DEFAULT_GRIDS  # default series (kept for callers that need the slot list)
 BACKTEST_STRATEGIES = ("aleatoire", "couverture", "frequence", "tendance", "retard")
 # Legacy keys of grids generated before this version (kept readable in the history).
 LEGACY_LABELS = {"hybride": "Hybride (ancienne version)", "anti_partage": "Anti-partage (ancienne version)"}
 
-EXCLUDE_MAX = 0.30
 CONTROL_TILT = 0.6
-
-
-def excluded_fraction(balance: float) -> float:
-    """Share of the most played combinations rejected, from the user setting.
-
-    balance = 1 -> pure uniform randomness (0 %), 0.5 -> 10 %, 0 -> 30 %.
-    """
-    b = float(np.clip(balance, 0.0, 1.0))
-    return round(EXCLUDE_MAX * (1.0 - b) ** 1.585, 4)
 
 
 def _uniform_subsets(rng: np.random.Generator, allowed: np.ndarray, k: int, m: int) -> np.ndarray:
@@ -126,62 +115,42 @@ class Engine:
         out["anti"] = self.model.anti_score(lp)
         return out
 
-    def popularity_threshold(self, excluded: float) -> float:
-        """Log-popularity above which a combination is among the `excluded` most played."""
-        if excluded <= 0:
-            return float("inf")
-        assert self.model.ref_logpop is not None
-        return float(np.quantile(self.model.ref_logpop, 1.0 - excluded))
-
     # ---- sampling -------------------------------------------------------
-    def sample(self, rng: np.random.Generator, excluded: float, avoid: set[int] | None = None,
-               avoid_extra: set[int] | None = None, batch: int = 64) -> tuple[np.ndarray, np.ndarray | None]:
-        """One grid, uniform among combinations outside `avoid` and below the popularity threshold."""
+    def max_grids(self) -> int:
+        g = self.game
+        n = g.main.size // g.main.picks
+        if g.extra:
+            n = min(n, g.extra.size // g.extra.picks)
+        return n
+
+    def sample(self, rng: np.random.Generator, avoid: set[int] | None = None,
+               avoid_extra: set[int] | None = None) -> tuple[np.ndarray, np.ndarray | None]:
+        """One grid, uniform among the numbers (and stars) not used by the other grids."""
         g = self.game
         allowed = np.array([n for n in range(g.main.low, g.main.high + 1) if n not in (avoid or set())])
         if len(allowed) < g.main.picks:
             allowed = np.arange(g.main.low, g.main.high + 1)
-        allowed_e = None
+        c = _uniform_subsets(rng, allowed, g.main.picks, 1)[0]
+        e = None
         if g.extra:
             allowed_e = np.array([n for n in range(g.extra.low, g.extra.high + 1) if n not in (avoid_extra or set())])
             if len(allowed_e) < g.extra.picks:
                 allowed_e = np.arange(g.extra.low, g.extra.high + 1)
-        thr = self.popularity_threshold(excluded)
-        for _ in range(200):
-            c = _uniform_subsets(rng, allowed, g.main.picks, batch)
-            e = _uniform_subsets(rng, allowed_e, g.extra.picks, batch) if allowed_e is not None else None
-            ok = np.flatnonzero(self.model.log_popularity(c, e) <= thr)
-            if len(ok):
-                i = int(ok[0])
-                return c[i], None if e is None else e[i]
-        return c[0], None if e is None else e[0]  # pragma: no cover - acceptance is >= 70 %
+            e = _uniform_subsets(rng, allowed_e, g.extra.picks, 1)[0]
+        return c, e
 
-    def sample_series(self, rng: np.random.Generator, excluded: float, n: int, batch: int = 64
-                      ) -> list[tuple[np.ndarray, np.ndarray | None]]:
-        """n disjoint grids drawn *jointly*: a random partition, accepted only if every grid passes the filter.
-
-        Drawing the grids one after the other would bias the last ones (fewer numbers left, so more
-        rejections of the "unpopular" numbers already used); joint rejection keeps the series
-        exchangeable: grid 1 and grid 4 follow the same distribution.
-        """
+    def sample_series(self, rng: np.random.Generator, n: int) -> list[tuple[np.ndarray, np.ndarray | None]]:
+        """n pairwise disjoint grids: a uniformly random partition (permutation cut into n grids)."""
         g = self.game
-        k, H = g.main.picks, g.main.size
-        thr = self.popularity_threshold(excluded)
-        for _ in range(500):
-            perm = np.argsort(rng.random((batch, H)), axis=1)[:, : n * k] + g.main.low
-            c = np.sort(perm.reshape(batch * n, k), axis=1).astype(np.int16)
-            e = None
-            if g.extra:
-                ke, E = g.extra.picks, g.extra.size
-                pe = np.argsort(rng.random((batch, E)), axis=1)[:, : n * ke] + g.extra.low
-                e = np.sort(pe.reshape(batch * n, ke), axis=1).astype(np.int16)
-            ok = (self.model.log_popularity(c, e) <= thr).reshape(batch, n).all(1)
-            hit = np.flatnonzero(ok)
-            if len(hit):
-                b = int(hit[0])
-                return [(c[b * n + j], None if e is None else e[b * n + j]) for j in range(n)]
-        # pragma: no cover - joint acceptance is >= ~20 % at the strongest setting
-        return [self.sample(rng, excluded) for _ in range(n)]
+        if not 1 <= n <= self.max_grids():
+            raise ValueError(f"1 to {self.max_grids()} grids")
+        perm = rng.permutation(np.arange(g.main.low, g.main.high + 1))[: n * g.main.picks]
+        mains = np.sort(perm.reshape(n, g.main.picks), axis=1).astype(np.int16)
+        extras = None
+        if g.extra:
+            pe = rng.permutation(np.arange(g.extra.low, g.extra.high + 1))[: n * g.extra.picks]
+            extras = np.sort(pe.reshape(n, g.extra.picks), axis=1).astype(np.int16)
+        return [(mains[i], None if extras is None else extras[i]) for i in range(n)]
 
     def sample_control(self, rng: np.random.Generator, strategy: Strategy, n: int
                        ) -> tuple[np.ndarray, np.ndarray | None]:
@@ -199,14 +168,12 @@ class Engine:
                                 g.extra.picks, n, g.extra.low)
         return c, e
 
-    def pick_many(self, rng: np.random.Generator, strategy: Strategy, balance: float, n: int,
-                  m: int = 0) -> list[dict[str, Any]]:
+    def pick_many(self, rng: np.random.Generator, strategy: Strategy, n: int) -> list[dict[str, Any]]:
         """n grids for the backtest. "couverture" grids come in disjoint series of 4."""
         if strategy.key == "couverture":
-            excl = excluded_fraction(balance)
             rows: list[tuple[np.ndarray, np.ndarray | None]] = []
             while len(rows) < n:
-                rows.extend(self.sample_series(rng, excl, len(SLOTS)))
+                rows.extend(self.sample_series(rng, DEFAULT_GRIDS))
             rows = rows[:n]
             c = np.vstack([r[0] for r in rows])
             e = None if rows[0][1] is None else np.vstack([r[1] for r in rows])
@@ -223,18 +190,21 @@ class Engine:
         } for i in range(len(c))]
 
     # ---- one grid of a series -------------------------------------------
-    def pick(self, rng: np.random.Generator, balance: float, others: list[tuple[list[int], list[int] | None]]
-             ) -> dict[str, Any]:
-        excl = excluded_fraction(balance)
+    def pick(self, rng: np.random.Generator, others: list[tuple[list[int], list[int] | None]]) -> dict[str, Any]:
+        """One grid of an existing series, disjoint from the other grids."""
         avoid = {int(x) for c, _ in others for x in c}
         avoid_e = {int(x) for _, e in others for x in (e or [])}
-        c, e = self.sample(rng, excl, avoid, avoid_e)
-        s = self.score(c.reshape(1, -1), None if e is None else e.reshape(1, -1))
+        c, e = self.sample(rng, avoid, avoid_e)
         overlap = max((len(set(c.tolist()) & set(o)) for o, _ in others), default=0)
-        return self.result(STRATEGIES["couverture"], balance, c, e, s, overlap, excl)
+        return self.describe(STRATEGIES["couverture"], c, e, overlap)
 
-    def result(self, strategy: Strategy, balance: float, c: np.ndarray, e: np.ndarray | None,
-               s: dict[str, np.ndarray], overlap: int, excluded: float | None) -> dict[str, Any]:
+    def describe(self, strategy: Strategy, c: np.ndarray, e: np.ndarray | None, overlap: int = 0,
+                 generated: bool = True) -> dict[str, Any]:
+        s = self.score(c.reshape(1, -1), None if e is None else e.reshape(1, -1))
+        return self.result(strategy, c, e, s, overlap, generated)
+
+    def result(self, strategy: Strategy, c: np.ndarray, e: np.ndarray | None,
+               s: dict[str, np.ndarray], overlap: int, generated: bool) -> dict[str, Any]:
         anti = float(s["anti"][0])
         return {
             "strategy": strategy.key,
@@ -245,12 +215,12 @@ class Engine:
             "stat_score": round(float(s["pct_composite"][0]), 1),
             "anti_score": round(anti, 1),
             "global_score": round(anti, 1),
-            "details": self.explain(strategy, c, e, s, overlap, excluded),
+            "details": self.explain(strategy, c, e, s, overlap, generated),
         }
 
     # ---- explanation ----------------------------------------------------
     def explain(self, strategy: Strategy, c: np.ndarray, e: np.ndarray | None,
-                s: dict[str, np.ndarray], overlap: int, excluded: float | None) -> dict[str, Any]:
+                s: dict[str, np.ndarray], overlap: int, generated: bool) -> dict[str, Any]:
         g = self.game
         m = self.ind.main
         H, k = g.main.size, g.main.picks
@@ -282,12 +252,8 @@ class Engine:
             return f"{x:.2f}".replace(".", ",")
 
         reasons = []
-        if excluded is not None:
-            if excluded > 0:
-                reasons.append(f"Tirée au hasard parmi les combinaisons hors des {excluded * 100:.0f} % estimées "
-                               "les plus jouées")
-            else:
-                reasons.append("Tirée parfaitement au hasard (aucun filtre)")
+        if generated:
+            reasons.append("Tirée au hasard (graine cryptographique) : aucun numéro n'est favorisé par son passé")
             reasons.append("Aucun numéro en commun avec les autres grilles de la série" if overlap == 0
                            else f"Partage {pl(overlap, 'numéro')} avec une autre grille de la série")
         reasons.append(f"Jackpot : 1 chance sur {g.n_combinations:,}".replace(",", " ") + ", comme toute grille")
@@ -302,7 +268,6 @@ class Engine:
         return {
             "strategy_label": strategy.label,
             "strategy_description": strategy.description,
-            "excluded_pct": None if excluded is None else round(excluded * 100, 1),
             "alpha": 0.0,  # legacy field (old stat/anti weighting), no longer used
             "scores": {
                 "frequence": round(float(s["pct_freq"][0]), 1),
@@ -323,19 +288,13 @@ class Engine:
         }
 
 
-def generate_grids(engine: Engine, balance: float, seed: int | None = None,
-                   slots: tuple[str, ...] = SLOTS,
+def generate_grids(engine: Engine, seed: int | None = None, n_grids: int = DEFAULT_GRIDS,
                    existing: dict[int, tuple[list[int], list[int] | None]] | None = None,
                    only_slot: int | None = None) -> dict[int, dict[str, Any]]:
-    """Generate a series of 4 disjoint grids (or a single slot, disjoint from the others)."""
+    """Generate a series of n disjoint grids (or a single slot, disjoint from the others)."""
     rng = np.random.default_rng(seed)
-    out: dict[int, dict[str, Any]] = {}
     if only_slot is not None:
         others = [v for s, v in (existing or {}).items() if s != only_slot]
-        out[only_slot] = engine.pick(rng, balance, others)
-        return out
-    series = engine.sample_series(rng, excluded_fraction(balance), len(slots))
-    for i, (c, e) in enumerate(series, start=1):
-        s = engine.score(c.reshape(1, -1), None if e is None else e.reshape(1, -1))
-        out[i] = engine.result(STRATEGIES["couverture"], balance, c, e, s, 0, excluded_fraction(balance))
-    return out
+        return {only_slot: engine.pick(rng, others)}
+    series = engine.sample_series(rng, n_grids)
+    return {i: engine.describe(STRATEGIES["couverture"], c, e) for i, (c, e) in enumerate(series, start=1)}

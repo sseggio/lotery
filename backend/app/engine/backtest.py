@@ -52,7 +52,7 @@ def theoretical(h: History) -> dict[str, Any]:
     return out
 
 
-def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balance: float = 0.5,
+def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10,
                  seed: int = 2024, refit_every: int = 10, min_history: int = 150,
                  strategies: tuple[str, ...] = BACKTEST_STRATEGIES) -> dict[str, Any]:
     g = h.game
@@ -86,7 +86,7 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
             a = acc[s]
             step_hits = []
             step_won = False
-            for res in eng.pick_many(rng, strat, balance, grids_per_draw):
+            for res in eng.pick_many(rng, strat, grids_per_draw):
                 nums = res["numbers"]
                 hits = len(actual & set(nums))
                 xh = len(actual_extra & set(res["extras"] or [])) if g.extra else int(bonus in nums)
@@ -162,7 +162,6 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
         "n_test_draws": n_test,
         "grids_per_draw": grids_per_draw,
         "n_grids_per_strategy": n_grids,
-        "balance": balance,
         "first_test_date": h.dates[first],
         "last_test_date": h.dates[-1],
         "test_dates": list(h.dates[first:]),

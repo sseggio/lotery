@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import services
 from .config import settings
 from .db import get_db
+from .engine.probability import max_disjoint as probability_max
 from .games import GAMES
 from .ingest import sync as sync_mod
 
@@ -192,6 +193,7 @@ def games():
             "tiers": list(g.tier_names),
             "n_combinations": g.n_combinations,
             "jackpot_probability": 1 / g.n_combinations,
+            "max_grids": probability_max(g),
         })
     return {"games": out, "strategies": services.strategies_info()}
 
@@ -235,9 +237,10 @@ def sync_status(game: Annotated[GameKey, Path()]):
 
 
 class GenerateRequest(BaseModel):
-    balance: float = Field(0.5, ge=0.0, le=1.0)
+    n_grids: int = Field(4, ge=1, le=10)  # bounded again by the game (max disjoint grids)
     generation_id: int | None = Field(None, ge=1)
-    slot: int | None = Field(None, ge=1, le=4)
+    slot: int | None = Field(None, ge=1, le=10)
+    balance: float | None = Field(None, ge=0.0, le=1.0)  # ignored (former anti-sharing setting)
 
 
 @app.post("/api/{game}/generate")
@@ -246,8 +249,8 @@ async def generate(game: Annotated[GameKey, Path()], req: GenerateRequest = Body
     if req.slot is not None:
         if req.generation_id is None:
             raise HTTPException(status_code=422, detail="generation_id requis pour régénérer une grille")
-        return await _call(services.regenerate_slot, get_db(), g, req.generation_id, req.slot, req.balance)
-    return await _call(services.new_generation, get_db(), g, req.balance)
+        return await _call(services.regenerate_slot, get_db(), g, req.generation_id, req.slot)
+    return await _call(services.new_generation, get_db(), g, req.n_grids)
 
 
 @app.get("/api/{game}/generations/latest")
@@ -277,10 +280,9 @@ def favorites(game: Annotated[GameKey, Path()]):
     return [services._grid_dict(r) | {"last_draw_id": r["last_draw_id"]} for r in get_db().favorites(game)]
 
 
-class ScoreRequest(BaseModel):
+class GridIn(BaseModel):
     numbers: list[int] = Field(min_length=1, max_length=10)
     extras: list[int] | None = Field(None, max_length=4)
-    balance: float = Field(0.5, ge=0.0, le=1.0)
 
     @field_validator("numbers", "extras")
     @classmethod
@@ -290,18 +292,36 @@ class ScoreRequest(BaseModel):
         return v
 
 
-@app.post("/api/{game}/score")
-async def score(game: Annotated[GameKey, Path()], req: ScoreRequest):
-    g = _game(game)
-    if len(req.numbers) != g.main.picks or any(not g.main.low <= n <= g.main.high for n in req.numbers):
+class AnalyseRequest(BaseModel):
+    grids: list[GridIn] = Field(min_length=1, max_length=10)
+
+
+def _check_grid(g, grid: GridIn) -> None:
+    if len(grid.numbers) != g.main.picks or any(not g.main.low <= n <= g.main.high for n in grid.numbers):
         raise HTTPException(422, f"{g.main.picks} numéros distincts entre {g.main.low} et {g.main.high} requis")
     if g.extra:
-        if not req.extras or len(req.extras) != g.extra.picks or any(
-                not g.extra.low <= n <= g.extra.high for n in req.extras):
+        if not grid.extras or len(grid.extras) != g.extra.picks or any(
+                not g.extra.low <= n <= g.extra.high for n in grid.extras):
             raise HTTPException(422, f"{g.extra.picks} étoiles distinctes entre 1 et {g.extra.high} requises")
-    elif req.extras:
+    elif grid.extras:
         raise HTTPException(422, "Ce jeu n'a pas d'étoiles")
-    return await _call(services.score_user_grid, get_db(), g, req.numbers, req.extras, req.balance)
+
+
+@app.post("/api/{game}/analyse")
+async def analyse(game: Annotated[GameKey, Path()], req: AnalyseRequest):
+    """Exact chances of the user's own set of grids, compared with the best possible series."""
+    g = _game(game)
+    for grid in req.grids:
+        _check_grid(g, grid)
+    return await _call(services.analyse_grids, get_db(), g, [(x.numbers, x.extras) for x in req.grids])
+
+
+@app.post("/api/{game}/score")
+async def score(game: Annotated[GameKey, Path()], req: GridIn):
+    """Single grid (kept for compatibility): same as /analyse with one grid."""
+    g = _game(game)
+    _check_grid(g, req)
+    return await _call(services.analyse_grids, get_db(), g, [(req.numbers, req.extras)])
 
 
 @app.get("/api/{game}/popularity")
@@ -317,10 +337,8 @@ async def probabilities(game: Annotated[GameKey, Path()]):
 @app.get("/api/{game}/backtest")
 async def backtest(game: Annotated[GameKey, Path()],
                    n_draws: Annotated[int, Query(ge=50, le=300)] = 100,
-                   grids_per_draw: Annotated[int, Query(ge=5, le=20)] = 10,
-                   balance: Annotated[float, Query(ge=0.0, le=1.0)] = 0.5):
-    balance = round(balance * 4) / 4  # 5 cache-friendly levels
-    return await _call(services.backtest, get_db(), _game(game), n_draws, grids_per_draw, balance)
+                   grids_per_draw: Annotated[int, Query(ge=5, le=20)] = 10):
+    return await _call(services.backtest, get_db(), _game(game), n_draws, grids_per_draw)
 
 
 # ---- static frontend (SPA) ----------------------------------------------------

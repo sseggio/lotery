@@ -102,7 +102,7 @@ Each statistic is shown **next to its theoretical value under perfect randomness
 | Probabilistic models | hypergeometric law, χ² uniformity test, exact probabilities per rank | gives the **exact** reference (0.8 correct numbers per grid at Lotto) | confirms that every combination is equal | reference for every comparison |
 | Monte-Carlo simulation | 4,000 candidates per grid (Gumbel top-k sampling with no duplicates), 20,000 random grids as the reference for percentiles | explores the space while respecting the constraints | optimises scores, not the probability | generation engine |
 | Correlations between numbers | standardised co-occurrence matrix | detects associations | noise dominates | combined indicator |
-| **Popularity model** | see § 4.1 | the only dimension that can change the expected value | indirect estimate | anti-sharing score |
+| **Popularity model** | see § 4.1 | the only dimension that can change the expected value | indirect estimate | analysis only (no longer used by the generator) |
 
 ### 4.1 Popularity model (objective B)
 
@@ -153,26 +153,29 @@ same numbers came back again and again. On real data (150 series), number 4 was 
 "frequency" grids (13% expected), and numbers 7 and 33 never appeared. The most frequent number came
 out 2.7× more often than chance. Worse, what it maximised has no predictive value (see 4.3).
 
-**What the generator does now** (`backend/app/engine/generator.py`):
-1. **Uniform randomness.** Each grid is drawn uniformly, with a numpy generator seeded from
-   `secrets.randbits(63)`. No number is favoured because of its past.
-2. **Coverage.** The 4 grids of a series never share a number (Lotto: 24 of 45; EuroMillions: 20 numbers
-   and 8 stars). They are drawn **jointly** (random partition, accepted only if all 4 grids pass the filter), so
-   grid 4 follows the same distribution as grid 1. Regenerating one grid keeps it disjoint from the other three.
-3. **Bounded anti-sharing filter.** Combinations among the `x` % estimated to be the *most played* are
-   rejected, and the grid is uniform among the rest. The setting maps to: Hasard pur 0%, Équilibré 10%,
-   Anti-partage 30% (`x = 30 × (1 − balance)^1.585`). The filter is capped because chasing the *least*
-   popular combinations concentrates the grids on a few numbers for very little gain. On real data:
+**What the generator does now** (`backend/app/engine/generator.py`, December 2026):
 
-| Filter (Lotto) | Per-number frequency vs chance (min…max) | Expected jackpot share |
+The goal is the **best possible chances** for the money spent. The anti-sharing filter was dropped (it only
+changed the expected *share* of a prize, by 1–2%, and slightly biased the numbers).
+
+1. **Uniform randomness.** A random permutation of the numbers (and of the stars), from a numpy generator
+   seeded with `secrets.randbits(63)`, is cut into the grids of the series. No number is favoured because of
+   its past, and every grid position follows the same law.
+2. **Coverage.** The grids of a series never share a number. This maximises P(at least one prize) for a given
+   number of grids, and **every disjoint series has exactly the same chances**: there is nothing else to optimise.
+3. **Number of grids.** The user picks 1 to 7 grids (Lotto, 42 of 45 numbers) or 1 to 6 (EuroMillions, limited
+   by the 12 stars). The chances are computed exactly (multivariate hypergeometric law, `exact_disjoint`):
+
+| Grids | Lotto: ≥ 1 prize (disjoint / random) | EuroMillions: ≥ 1 prize (disjoint / random) |
 |---|---|---|
-| none | 0.99…1.01 | reference |
-| exclude 10% most played | 0.82…1.09 | +1.2% |
-| exclude 30% most played | 0.52…1.32 | +2.3% |
-| keep only the 10% least played (old approach) | 0.06…2.85 | +5.8% |
+| 1 | 9.38% / 9.38% | 7.71% / 7.71% |
+| 2 | 18.51% / 17.87% | 15.16% / 14.82% |
+| 4 | **36.06%** / 32.55% | **29.30%** / 27.45% |
+| 6 | 52.66% / 44.60% | 42.42% / 38.20% |
+| 7 | 60.60% / 49.79% | — |
 
-After the rewrite, 150 real series use all 45 numbers, and the most frequent one appears at most 1.18× its
-expected rate (regression tests: χ² uniformity, no number missing, disjoint grids).
+"Analyser mes grilles" (`POST /api/{game}/analyse`) computes the chances of the user's own grids (exact when they
+are disjoint, seeded simulation otherwise) and compares them with the best possible series of the same size.
 
 ### 4.3 Probabilities: what the player can and cannot change
 
@@ -244,7 +247,7 @@ draw the theoretical gain of coverage on "draws with ≥ 1 prize" is +4 points, 
 |---|---|
 | **Dashboard** `/` | last official draw (with "verified ×2" badge), sync, analysed draws, χ² test; **the 4 grids** with "Générer 4 nouvelles grilles", per-grid regeneration, favourites, copy, priority setting; most/least frequent numbers, absent numbers, recent draws |
 | **Statistiques** `/statistiques` | windows Année / 30 / 60 / 90 / Tout; frequency histogram (or gap / weighted) with expected value; rolling-30 evolution curves; monthly heatmap; sortable table; pairs/triplets vs the chance maximum; parity, small/large, sums, tens, consecutive numbers, repeats; stars |
-| **Algorithmes** `/algorithmes` | configurable backtest (50–300 draws, 5–20 grids); CI chart, cumulative means, detailed table; method sheets (value / limits / contribution); anti-sharing model: diagnostics, per-number popularity, examples, hypotheses, "Analyser ma grille" |
+| **Probabilités** `/algorithmes` | exact table per rank, expected return, break-even jackpot; "Analyser mes grilles" (1–10 grids); configurable backtest (50–300 draws, 5–20 grids) with CI chart, cumulative means, detailed table; method sheets |
 | **Historique** `/historique` | favourites and all saved generations |
 | **Tirages** `/tirages` | official list, source and per-draw verification status |
 

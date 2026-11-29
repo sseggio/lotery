@@ -13,6 +13,7 @@ export default {
         fg: "rgb(var(--fg) / <alpha-value>)",
         muted: "rgb(var(--muted) / <alpha-value>)",
         accent: "rgb(var(--accent) / <alpha-value>)",
+        "accent-2": "rgb(var(--accent-2) / <alpha-value>)",
         "accent-fg": "rgb(var(--accent-fg) / <alpha-value>)",
         good: "rgb(var(--good) / <alpha-value>)",
         warn: "rgb(var(--warn) / <alpha-value>)",
@@ -20,7 +21,8 @@ export default {
         star: "rgb(var(--star) / <alpha-value>)",
       },
       boxShadow: {
-        card: "0 1px 2px rgb(0 0 0 / 0.04), 0 4px 16px -4px rgb(0 0 0 / 0.06)",
+        card: "0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(20 10 60 / 0.12)",
+        glow: "0 8px 24px -8px rgb(99 71 232 / 0.55)",
       },
       keyframes: {
         pop: { "0%": { transform: "scale(.6)", opacity: "0" }, "100%": { transform: "scale(1)", opacity: "1" } },

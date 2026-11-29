@@ -1,26 +1,27 @@
-import { CheckCircle2, FlaskConical, Scale, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { CheckCircle2, FlaskConical, Scale } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   Bar, BarChart, CartesianGrid, Cell, ErrorBar, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { axisProps, useChartColors } from "../components/charts";
-import { Balls, Card, cx, ErrorState, Notice, ScoreBar, SectionTitle, Segmented, Skeleton } from "../components/ui";
-import { api, Backtest, GameInfo, PopularityInfo, Probabilities } from "../lib/api";
+import { SeriesAnalysis } from "../components/SeriesAnalysis";
+import { Card, cx, ErrorState, SectionTitle, Segmented, Skeleton } from "../components/ui";
+import { api, Backtest, GameInfo, Probabilities } from "../lib/api";
 import { useApp } from "../lib/app-context";
 import { fmtDate, fmtInt, fmtNum, fmtP, fmtPct, fmtShort } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 
 const METHODS = [
   { name: "Tirage uniforme (graine cryptographique)", what: "Chaque grille est tirée au hasard parmi toutes les combinaisons autorisées, avec une graine issue du générateur cryptographique du système.",
-    pro: "Aucun numéro n'est favorisé pour son passé. Grille uniforme parmi les combinaisons non écartées ; en « Hasard pur », chaque numéro sort aussi souvent que le hasard le prévoit (test χ² dans les tests automatiques). Les 4 grilles sont tirées ensemble : la grille 4 suit la même loi que la grille 1.",
+    pro: "Aucun numéro n'est favorisé pour son passé : sur des milliers de séries, chaque numéro sort aussi souvent que le hasard le prévoit (test χ² dans les tests automatiques). Les grilles sont tirées ensemble : la dernière suit la même loi que la première.",
     con: "Ne « bat » pas le hasard : c'est impossible, chaque combinaison a la même probabilité.", use: "Base de toutes les grilles générées." },
   { name: "Couverture (grilles disjointes)", what: "Les 4 grilles d'une série n'ont aucun numéro commun (Lotto : 24 numéros sur 45 ; EuroMillions : 20 numéros et 8 étoiles).",
     pro: "À coût égal, augmente la probabilité d'au moins un gain (Lotto : 36,1 % contre 32,6 % pour 4 grilles au hasard ; EuroMillions : 29,3 % contre 27,4 %) et réduit la variance.",
-    con: "Le nombre moyen de gains est inchangé (0,375 par série au Lotto) : on répartit le risque, on ne crée pas de chance.", use: "Les 4 grilles du tableau de bord." },
-  { name: "Modèle de popularité (anti-partage)", what: "Estime à quel point une combinaison est jouée, à partir du nombre réel de gagnants belges par rang. Les combinaisons estimées les plus jouées sont écartées (0 à 30 % selon le réglage).",
-    pro: "Seul levier sur l'espérance : moins de co-gagnants = part plus grosse. Au Lotto, les tirages de 6 numéros ≤ 31 ont environ 1,5× plus de gagnants du rang 5 que les autres (45 tirages observés).",
-    con: "Estimation indirecte, gain modeste (+1 à +2 % de part espérée). Le filtre modifie un peu la fréquence des numéros (le 7, très joué, sort moins souvent dans nos grilles). Filtrer davantage les concentrerait sur quelques numéros : le filtre est donc plafonné à 30 %.",
-    use: "Filtre appliqué à toutes les grilles ; score anti-partage." },
+    con: "Le nombre moyen de gains est inchangé (0,375 pour 4 grilles au Lotto) : on répartit le risque, on ne crée pas de chance. Toutes les séries disjointes ont exactement les mêmes chances : il n'y a rien d'autre à optimiser.", use: "Toutes les séries générées." },
+  { name: "Plus de grilles, chances cumulées", what: "Chaque grille disjointe ajoute environ 8 points de probabilité d'au moins un gain au Lotto (de 9,4 % pour 1 grille à 60,6 % pour 7).",
+    pro: "C'est le seul moyen d'augmenter ses chances : jouer plus de grilles, et des grilles qui ne se recouvrent pas.",
+    con: "Le coût augmente proportionnellement, et le retour moyen par euro misé ne change pas (≈ 30 % hors jackpot au Lotto).",
+    use: "Choix du nombre de grilles (1 à 7 au Lotto, 1 à 6 à l'EuroMillions)." },
   { name: "Analyse fréquentielle, tendances, retards", what: "Fréquence sur ~1 an, moyenne mobile exponentielle, tirages depuis la dernière sortie.",
     pro: "Décrit fidèlement le passé (pages Statistiques).",
     con: "Sur 2016–2026, la fréquence passée d'un numéro n'a aucune corrélation avec sa sortie au tirage suivant (corrélation ≈ 0 au Lotto comme à l'EuroMillions). Croire qu'un numéro « doit » sortir est l'erreur du joueur.",
@@ -30,6 +31,7 @@ const METHODS = [
     con: "Confirme qu'aucune combinaison n'est plus probable qu'une autre et que l'espérance reste inférieure à la mise.", use: "Tableau des probabilités et analyse de chaque série." },
 ];
 
+// Short labels for the backtest chart.
 const SHORT: Record<string, string> = {
   aleatoire: "Hasard", couverture: "Couverture", frequence: "Fréquences", tendance: "Tendances", retard: "Retards",
 };
@@ -88,10 +90,9 @@ function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
 
 function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
   const c = useChartColors();
-  const { balance } = useApp();
   const [n, setN] = useState("100");
   const [per, setPer] = useState("10");
-  const bt = useAsync<Backtest>(() => api.backtest(game as "lotto", Number(n), Number(per), Math.round(balance * 4) / 4), [game, n, per, balance]);
+  const bt = useAsync<Backtest>(() => api.backtest(game as "lotto", Number(n), Number(per)), [game, n, per]);
   const d = bt.data;
   const others = d?.results.filter((r) => r.strategy !== "aleatoire") ?? [];
   const anySig = others.some((r) => r.significant_bonferroni);
@@ -186,7 +187,7 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
           <Card className="p-4 sm:p-5">
             <h3 className="text-sm font-semibold">Comparaison détaillée</h3>
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[940px] text-sm tabular">
+              <table className="w-full min-w-[780px] text-sm tabular">
                 <caption className="sr-only">Résultats du backtest par stratégie</caption>
                 <thead className="text-left text-xs text-muted">
                   <tr>
@@ -197,8 +198,6 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
                     <th className="pr-3 font-medium">≥ 3 bons</th>
                     <th className="pr-3 font-medium" title="Part des tirages où au moins une des grilles a gagné un lot">Tirages gagnants</th>
                     <th className="pr-3 font-medium" title="Gains réels (montants officiels par rang) / mises">Retour réel</th>
-                    <th className="pr-3 font-medium">Anti-partage</th>
-                    <th className="pr-3 font-medium" title="Part moyenne du jackpot conservée en cas de gain (modèle)">Part jackpot</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -214,8 +213,6 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
                       <td className="pr-3">{fmtNum(r.at_least_3_pct, 2)} %</td>
                       <td className="pr-3">{r.draws_with_prize_pct != null ? fmtPct(r.draws_with_prize_pct, 1) : "—"}</td>
                       <td className="pr-3">{fmtPct(r.return_pct, 0)}</td>
-                      <td className="pr-3">{Math.round(r.mean_anti_score)}/100</td>
-                      <td className="pr-3">{fmtPct(r.mean_expected_jackpot_share * 100, 1)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -235,150 +232,91 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
   );
 }
 
-function PopularitySection({ game, info }: { game: string; info?: GameInfo }) {
-  const c = useChartColors();
-  const pop = useAsync<PopularityInfo>(() => api.popularity(game as "lotto"), [game]);
-  const p = pop.data;
-  const dg = p?.diagnostics;
-  return (
-    <section aria-labelledby="pop-title" className="space-y-4">
-      <SectionTitle id="pop-title" title="Stratégie anti-partage"
-        subtitle="Fréquence de sortie et popularité auprès des joueurs sont deux phénomènes indépendants." />
-      <Notice>
-        Les gros lots sont partagés entre gagnants. Jouer une combinaison peu populaire <strong>ne change pas la probabilité de gagner</strong>,
-        mais augmente la part reçue <em>si</em> vous gagnez. La popularité est <strong>estimée</strong> : la Loterie ne publie pas les grilles jouées.
-      </Notice>
-      {pop.error && <ErrorState message={pop.error} onRetry={pop.reload} />}
-      {!p ? <Skeleton className="h-72" /> : (
-        <>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Card className="p-4 sm:p-5">
-              <div className="label">Données de calibration</div>
-              <div className="mt-2 text-2xl font-semibold tabular">{fmtInt(dg?.n_draws_used ?? 0)} tirages</div>
-              <div className="text-xs text-muted">nombre réel de gagnants belges aux rangs intermédiaires, comparé à l'attendu sous un jeu uniforme</div>
-            </Card>
-            <Card className="p-4 sm:p-5">
-              <div className="label">Qualité prédictive (hors échantillon)</div>
-              <div className="mt-2 text-2xl font-semibold tabular">{dg?.oos_r2 != null ? `R² = ${fmtNum(dg.oos_r2, 2)}` : "—"}</div>
-              <div className="text-xs text-muted">ajusté sur les 80 % premiers tirages, testé sur les 20 % suivants{dg?.oos_corr != null ? ` (corrélation ${fmtNum(dg.oos_corr, 2)})` : ""}</div>
-            </Card>
-            <Card className="p-4 sm:p-5">
-              <div className="label">Écart de popularité entre tirages</div>
-              <div className="mt-2 text-2xl font-semibold tabular">{dg?.ratio_spread ? `×${fmtNum(dg.ratio_spread[0])} → ×${fmtNum(dg.ratio_spread[2])}` : "—"}</div>
-              <div className="text-xs text-muted">gagnants observés / attendus (5ᵉ–95ᵉ percentile){dg?.international_factor ? ` · volume européen ≈ ×${fmtNum(dg.international_factor, 1)} la Belgique` : ""}</div>
-            </Card>
-          </div>
-          <Card className="p-4 sm:p-5">
-            <h3 className="text-sm font-semibold">Popularité estimée de chaque numéro</h3>
-            <p className="text-xs text-muted">1 = popularité moyenne · au-dessus : surjoué (dates, 7…), en dessous : délaissé</p>
-            <div className="h-60" role="img" aria-label="Multiplicateur de popularité par numéro">
-              <ResponsiveContainer>
-                <BarChart data={p.numbers} margin={{ top: 8, right: 8, left: -14, bottom: 0 }}>
-                  <CartesianGrid vertical={false} stroke={c.grid} />
-                  <XAxis dataKey="number" {...axisProps(c)} ticks={[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50].filter((t) => t <= p.numbers.length)} interval={0} />
-                  <YAxis {...axisProps(c)} domain={[0.7, 1.35]} tickFormatter={(v) => fmtNum(v, 1)} />
-                  <Tooltip formatter={(v: number) => `×${fmtNum(v, 3)}`} labelFormatter={(l) => `Numéro ${l}`} />
-                  <ReferenceLine y={1} stroke={c.muted} />
-                  <ReferenceLine x={31.5} stroke={c.warn} strokeDasharray="4 4" label={{ value: "31", fill: c.warn, fontSize: 11, position: "top" }} />
-                  <Bar dataKey="multiplier" radius={[3, 3, 0, 0]} isAnimationActive={false}>
-                    {p.numbers.map((x) => <Cell key={x.number} fill={x.multiplier >= 1 ? c.bad : c.good} fillOpacity={0.8} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </Card>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card className="p-4 sm:p-5">
-              <h3 className="text-sm font-semibold">Exemples</h3>
-              <ul className="mt-3 divide-y divide-border">
-                {p.examples.map((e) => (
-                  <li key={e.numbers.join("-")} className="space-y-2 py-3">
-                    <Balls numbers={e.numbers} extras={e.extras} size="sm" />
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                      <span>Popularité <strong className="text-fg">×{e.relative_popularity >= 100 ? fmtInt(Math.round(e.relative_popularity)) : fmtNum(e.relative_popularity)}</strong></span>
-                      <span>Anti-partage <strong className="text-fg">{Math.round(e.anti_score)}/100</strong></span>
-                      <span>Part du jackpot si gain <strong className="text-fg">{fmtPct(e.expected_jackpot_share * 100, 1)}</strong></span>
-                    </div>
-                    {e.patterns.length > 0 && <div className="text-xs text-warn">{e.patterns.join(" · ")}</div>}
-                  </li>
-                ))}
-              </ul>
-            </Card>
-            <Card className="p-4 sm:p-5">
-              <h3 className="text-sm font-semibold">Hypothèses du modèle</h3>
-              <p className="mt-1 text-xs text-muted">Partie <strong>estimée</strong> sur données officielles : préférence par numéro, effet « tous ≤ 31 » ({dg?.beta_all_le31 != null ? fmtNum(dg.beta_all_le31, 2) : "—"}), numéros consécutifs ({dg?.beta_consecutive != null ? fmtNum(dg.beta_consecutive, 2) : "—"}). Partie <strong>a priori</strong> (motifs jamais tirés, donc non estimables) — ordres de grandeur issus d'études publiées sur les choix des joueurs :</p>
-              <ul className="mt-3 space-y-1.5 text-sm">
-                {p.priors.map((x) => (
-                  <li key={x.key} className="flex justify-between gap-3"><span className="text-muted">{x.label}</span><span className="tabular font-medium">×{fmtInt(Math.round(Math.exp(x.log_lift)))}</span></li>
-                ))}
-              </ul>
-              <p className="mt-3 text-xs text-muted">
-                Part du jackpot : autres gagnants ~ Poisson(λ), λ = {fmtInt(p.boards_typical)} grilles × popularité / {fmtInt(p.n_combinations)} combinaisons ;
-                part espérée = (1 − e<sup>−λ</sup>)/λ.
-              </p>
-            </Card>
-          </div>
-          <ScoreMyGrid game={game} info={info} />
-        </>
-      )}
-    </section>
-  );
-}
+type Draft = { numbers: number[]; extras: number[] };
 
-function ScoreMyGrid({ game, info }: { game: string; info?: GameInfo }) {
-  const { balance } = useApp();
-  const [sel, setSel] = useState<number[]>([]);
-  const [stars, setStars] = useState<number[]>([]);
-  const [res, setRes] = useState<Awaited<ReturnType<typeof api.score>>>();
+function AnalyseMyGrids({ game, info }: { game: string; info?: GameInfo }) {
+  const [grids, setGrids] = useState<Draft[]>([{ numbers: [], extras: [] }]);
+  const [active, setActive] = useState(0);
+  const [res, setRes] = useState<Awaited<ReturnType<typeof api.analyse>>>();
   const [err, setErr] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setGrids([{ numbers: [], extras: [] }]); setActive(0); setRes(undefined); }, [game]);
   if (!info) return null;
   const k = info.main.picks;
   const ke = info.extra?.picks ?? 0;
-  const ready = sel.length === k && stars.length === ke;
-  const toggle = (arr: number[], set: (v: number[]) => void, n: number, max: number) => {
-    setRes(undefined);
-    set(arr.includes(n) ? arr.filter((x) => x !== n) : arr.length < max ? [...arr, n].sort((a, b) => a - b) : arr);
-  };
+  const cur = grids[active] ?? grids[0];
+  const complete = (g: Draft) => g.numbers.length === k && g.extras.length === ke;
+  const ready = grids.every(complete);
+  const update = (patch: Partial<Draft>) => { setRes(undefined); setGrids(grids.map((g, i) => (i === active ? { ...g, ...patch } : g))); };
+  const toggle = (arr: number[], n: number, max: number) =>
+    arr.includes(n) ? arr.filter((x) => x !== n) : arr.length < max ? [...arr, n].sort((a, b) => a - b) : arr;
+  const usedElsewhere = new Set(grids.flatMap((g, i) => (i === active ? [] : g.numbers)));
+
   async function run() {
     setErr(undefined);
-    try { setRes(await api.score(game as "lotto", sel, ke ? stars : null, balance)); } catch (e) { setErr((e as Error).message); }
+    setBusy(true);
+    try { setRes(await api.analyse(game as "lotto", grids.map((g) => ({ numbers: g.numbers, extras: ke ? g.extras : null })))); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
+
   return (
-    <Card className="p-4 sm:p-5">
-      <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent" aria-hidden /><h3 className="text-sm font-semibold">Analyser ma propre grille</h3></div>
-      <p className="mt-1 text-xs text-muted">Choisissez {k} numéros{ke ? ` et ${ke} étoiles` : ""} pour estimer à quel point elle est jouée.</p>
-      <div className="mt-3 grid grid-cols-9 gap-1.5 sm:grid-cols-[repeat(15,minmax(0,1fr))]" role="group" aria-label="Grille de sélection">
-        {Array.from({ length: info.main.high }, (_, i) => i + 1).map((n) => (
-          <button key={n} onClick={() => toggle(sel, setSel, n, k)} aria-pressed={sel.includes(n)}
-            className={cx("aspect-square min-h-[34px] rounded-lg text-xs font-semibold tabular ring-1 ring-inset transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-              sel.includes(n) ? "bg-accent text-accent-fg ring-accent" : "bg-surface-2 text-muted ring-border hover:text-fg")}>{n}</button>
-        ))}
-      </div>
-      {info.extra && (
-        <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Étoiles">
-          {Array.from({ length: info.extra.high }, (_, i) => i + 1).map((n) => (
-            <button key={n} onClick={() => toggle(stars, setStars, n, ke)} aria-pressed={stars.includes(n)}
-              className={cx("h-9 w-9 rounded-full text-xs font-semibold ring-1 ring-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                stars.includes(n) ? "bg-star/30 text-fg ring-star" : "bg-surface-2 text-muted ring-border")}>{n}</button>
+    <section aria-labelledby="mine-title">
+      <SectionTitle id="mine-title" title="Analyser mes grilles"
+        subtitle="Saisissez les grilles que vous jouez d'habitude : on calcule vos chances et on les compare au meilleur possible." />
+      <Card className="p-4 sm:p-6">
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Vos grilles">
+          {grids.map((g, i) => (
+            <button key={i} role="tab" aria-selected={i === active} onClick={() => setActive(i)}
+              className={cx("inline-flex min-h-[40px] items-center gap-2 rounded-full px-4 text-sm font-medium ring-1 ring-inset transition-colors",
+                i === active ? "bg-fg text-bg ring-fg" : "bg-surface-2 text-muted ring-border hover:text-fg")}>
+              Grille {i + 1}{complete(g) ? <CheckCircle2 className="h-3.5 w-3.5" aria-label="complète" /> : <span className="text-xs tabular">{g.numbers.length}/{k}</span>}
+            </button>
           ))}
+          {grids.length < 10 && (
+            <button className="btn-ghost min-h-[40px] px-4" onClick={() => { setGrids([...grids, { numbers: [], extras: [] }]); setActive(grids.length); setRes(undefined); }}>
+              + Ajouter une grille
+            </button>
+          )}
+          {grids.length > 1 && (
+            <button className="min-h-[40px] px-2 text-sm text-muted underline-offset-2 hover:text-bad hover:underline"
+              onClick={() => { setGrids(grids.filter((_, i) => i !== active)); setActive(Math.max(0, active - 1)); setRes(undefined); }}>
+              Supprimer la grille {active + 1}
+            </button>
+          )}
         </div>
-      )}
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button className="btn-primary" disabled={!ready} onClick={run}>Analyser</button>
-        <button className="btn-ghost" onClick={() => { setSel([]); setStars([]); setRes(undefined); }}>Effacer</button>
-        <span className="text-xs text-muted">{sel.length}/{k}{ke ? ` · ${stars.length}/${ke} étoiles` : ""}</span>
-      </div>
-      {err && <div className="mt-3"><ErrorState message={err} /></div>}
-      {res && (
-        <div className="mt-4 grid animate-fade gap-4 rounded-xl bg-surface-2 p-4 sm:grid-cols-[1fr_1.2fr]">
-          <div className="space-y-2">
-            <ScoreBar label="Anti-partage (estimation)" value={res.anti_score} tone="good" />
-            <p className="text-xs text-muted">Sa probabilité de gain est la même que celle de n'importe quelle grille.</p>
+
+        <div className="mt-4 grid grid-cols-9 gap-1.5 sm:grid-cols-[repeat(15,minmax(0,1fr))]" role="group" aria-label={`Numéros de la grille ${active + 1}`}>
+          {Array.from({ length: info.main.high }, (_, i) => i + 1).map((n) => {
+            const on = cur.numbers.includes(n);
+            return (
+              <button key={n} onClick={() => update({ numbers: toggle(cur.numbers, n, k) })} aria-pressed={on}
+                title={usedElsewhere.has(n) ? "Déjà dans une autre de vos grilles" : undefined}
+                className={cx("relative aspect-square min-h-[34px] rounded-xl text-xs font-semibold tabular ring-1 ring-inset transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  on ? "bg-accent text-accent-fg ring-accent" : "bg-surface-2 text-muted ring-border hover:text-fg")}>
+                {n}
+                {usedElsewhere.has(n) && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-warn" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+        {info.extra && (
+          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={`Étoiles de la grille ${active + 1}`}>
+            {Array.from({ length: info.extra.high }, (_, i) => i + 1).map((n) => (
+              <button key={n} onClick={() => update({ extras: toggle(cur.extras, n, ke) })} aria-pressed={cur.extras.includes(n)}
+                className={cx("h-10 w-10 rounded-full text-xs font-semibold ring-1 ring-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  cur.extras.includes(n) ? "ball-star text-[#3a2400] ring-star" : "bg-surface-2 text-muted ring-border")}>{n}</button>
+            ))}
           </div>
-          <ul className="space-y-1 text-sm">{res.details.reasons.map((r) => <li key={r}>• {r}</li>)}</ul>
+        )}
+        <p className="mt-2 text-xs text-muted"><span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-warn align-middle" aria-hidden />numéro déjà présent dans une autre de vos grilles</p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button className="btn-primary" disabled={!ready || busy} onClick={run}>{busy ? "Calcul…" : `Analyser ${grids.length > 1 ? `mes ${grids.length} grilles` : "ma grille"}`}</button>
+          <button className="btn-ghost" onClick={() => { setGrids([{ numbers: [], extras: [] }]); setActive(0); setRes(undefined); }}>Tout effacer</button>
         </div>
-      )}
-    </Card>
+        {err && <div className="mt-3"><ErrorState message={err} /></div>}
+      </Card>
+      {res && <div className="mt-4 animate-fade"><SeriesAnalysis a={res.analysis} odds={info.n_combinations} title="Vos chances" /></div>}
+    </section>
   );
 }
 
@@ -387,15 +325,17 @@ export default function Algorithms() {
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Algorithmes & preuves</h1>
-        <p className="mt-1 max-w-3xl text-sm text-muted">
-          Comment les grilles sont construites, ce que chaque méthode peut — et ne peut pas — apporter, et leur performance mesurée sur des tirages réels jamais vus par le moteur.
+        <p className="label">Probabilités</p>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Ce qui change vos chances, <span className="text-gradient">et ce qui ne les change pas</span></h1>
+        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted">
+          Calculs exacts, analyse de vos propres grilles, et preuve sur des tirages réels que les méthodes « numéros chauds » ne battent pas le hasard.
         </p>
       </div>
       <ProbabilitySection game={game} info={info} />
+      <AnalyseMyGrids game={game} info={info} />
       <BacktestSection game={game} info={info} />
       <section aria-labelledby="methods-title">
-        <SectionTitle id="methods-title" title="Méthodes étudiées" subtitle="Intérêt, limites et rôle de chaque approche dans la génération." />
+        <SectionTitle id="methods-title" title="Méthodes étudiées" subtitle="Intérêt, limites et rôle de chaque approche." />
         <div className="grid gap-4 md:grid-cols-2">
           {METHODS.map((m) => (
             <Card key={m.name} className="p-4 sm:p-5">
@@ -410,7 +350,6 @@ export default function Algorithms() {
           ))}
         </div>
       </section>
-      <PopularitySection game={game} info={info} />
     </div>
   );
 }

@@ -5,57 +5,57 @@ import { Card } from "./ui";
 const pct = (x: number, d = 1) => fmtPct(x * 100, d);
 
 /** What a series of grids is worth, in plain probabilities (computed by the backend). */
-export function SeriesAnalysis({ a, odds }: { a: BatchAnalysis; odds: number }) {
-  const gain = (a.p_at_least_one_prize - a.p_at_least_one_prize_independent) * 100;
+export function SeriesAnalysis({ a, odds, title = "Détail de cette série" }: { a: BatchAnalysis; odds: number; title?: string }) {
   const rows: { label: string; value: string; sub: string }[] = [
     {
       label: "Au moins un gain",
       value: pct(a.p_at_least_one_prize),
-      sub: `contre ${pct(a.p_at_least_one_prize_independent)} pour ${a.n_grids} grilles au hasard (${gain >= 0 ? "+" : ""}${fmtNum(gain, 1)} pt)`,
+      sub: a.p_at_least_one_prize_optimal != null && a.p_at_least_one_prize + 1e-6 < a.p_at_least_one_prize_optimal
+        ? `le maximum possible avec ${a.n_grids} grilles est ${pct(a.p_at_least_one_prize_optimal)}`
+        : `le maximum possible avec ${a.n_grids} grille${a.n_grids > 1 ? "s" : ""}`,
     },
     {
-      label: `Au moins une grille à ${a.big_prize_label.replace(" ou plus", "+")}`,
+      label: "Au moins une grille à 3 bons numéros ou plus",
       value: pct(a.p_at_least_one_big, 2),
-      sub: `contre ${pct(a.p_at_least_one_big_independent, 2)} au hasard`,
+      sub: `1 chance sur ${fmtNum(1 / a.p_at_least_one_big, 0)}`,
     },
     {
       label: "Jackpot",
       value: `1 sur ${fmtInt(Math.round(odds / a.n_grids))}`,
-      sub: `${a.n_grids} grilles × 1 chance sur ${fmtInt(odds)}, quelle que soit la méthode`,
+      sub: "comme toute série du même nombre de grilles",
     },
   ];
   if (a.return_excl_jackpot_pct != null && a.ev_excl_jackpot_eur != null) {
     rows.push({
-      label: "Retour moyen hors jackpot",
-      value: `${fmtNum(a.ev_excl_jackpot_eur, 2)} € pour ${fmtNum(a.cost_eur, 2)} €`,
-      sub: `${fmtPct(a.return_excl_jackpot_pct, 0)} de la mise, d'après les gains moyens réellement payés`,
+      label: "Gain moyen hors jackpot",
+      value: `${fmtNum(a.ev_excl_jackpot_eur, 2)} €`,
+      sub: `pour ${fmtNum(a.cost_eur, 2)} € misés (${fmtPct(a.return_excl_jackpot_pct, 0)})`,
     });
   }
   return (
-    <Card className="p-4 sm:p-5">
+    <Card className="p-4 sm:p-6">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-        <h3 className="text-sm font-semibold">Ce que vaut cette série</h3>
+        <h3 className="text-base font-semibold tracking-tight">{title}</h3>
         <span className="text-xs text-muted">
-          {a.distinct_numbers} numéros différents · {a.max_shared_numbers === 0 ? "aucun numéro en commun" : `jusqu'à ${a.max_shared_numbers} en commun`}
+          {a.distinct_numbers} numéros différents · {a.max_shared_numbers === 0 ? "aucun numéro en commun" : `jusqu'à ${a.max_shared_numbers} numéros en commun`}
+          {" "}· {a.method === "exact" ? "calcul exact" : `simulation de ${fmtInt(a.n_simulations)} tirages`}
         </span>
       </div>
-      <dl className="mt-3 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <dl className="mt-4 grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         {rows.map((r) => (
-          <div key={r.label} className="min-w-0">
+          <div key={r.label} className="min-w-0 rounded-2xl bg-surface-2/60 p-3.5">
             <dt className="text-xs text-muted">{r.label}</dt>
-            <dd className="mt-0.5 text-lg font-semibold tabular">{r.value}</dd>
-            <dd className="text-xs leading-snug text-muted">{r.sub}</dd>
+            <dd className="mt-1 text-xl font-semibold tracking-tight tabular">{r.value}</dd>
+            <dd className="mt-0.5 text-xs leading-snug text-muted">{r.sub}</dd>
           </div>
         ))}
       </dl>
-      <p className="mt-4 border-t border-border pt-3 text-xs leading-relaxed text-muted">
-        Le nombre moyen de gains est le même pour toutes les méthodes ({fmtNum(a.expected_prizes, 2)} par série) : on ne peut pas
-        « prévoir » un tirage. Des grilles sans numéro commun ne perdent pas toutes en même temps, ce qui augmente la
-        probabilité d'au moins un gain et réduit l'écart-type ({fmtNum(a.std_prizes, 2)} contre {fmtNum(a.std_prizes_independent, 2)}).
+      <p className="mt-4 text-xs leading-relaxed text-muted">
+        Le nombre moyen de gains ne dépend pas des numéros choisis ({fmtNum(a.expected_prizes, 2)} par série) : un tirage ne se prévoit pas.
+        Des grilles sans numéro commun ne perdent pas toutes en même temps, ce qui maximise la probabilité d'au moins un gain.
         {a.break_even_jackpot_eur != null && (a.break_even_reachable === false
-          ? <> Même un jackpot au plafond ne rend pas une grille rentable en moyenne (il faudrait ≈ {fmtNum(a.break_even_jackpot_eur / 1e6, 0)} M€ non partagés).</>
-          : <> Une grille ne devient rentable en moyenne qu'à partir d'un jackpot d'environ {fmtNum(a.break_even_jackpot_eur / 1e6, 1)} M€ non partagé.</>)}
-        {" "}Simulation de {fmtInt(a.n_simulations)} tirages officiels.
+          ? <> Même au plafond, le jackpot ne rend pas une grille rentable en moyenne.</>
+          : <> Une grille n'est rentable en moyenne qu'avec un jackpot d'environ {fmtNum(a.break_even_jackpot_eur / 1e6, 1)} M€ non partagé.</>)}
       </p>
     </Card>
   );

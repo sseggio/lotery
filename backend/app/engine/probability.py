@@ -18,7 +18,8 @@ set of grids), and compares them with independent random grids (exact formula).
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from math import comb
+from typing import Any, Iterator
 
 import numpy as np
 
@@ -78,6 +79,102 @@ def expected_value(game: Game, means: dict[str, float | None]) -> dict[str, Any]
     }
 
 
+# ---- exact coverage of disjoint grids ------------------------------------------
+def max_disjoint(game: Game) -> int:
+    """Largest number of grids that can be pairwise disjoint (numbers and stars)."""
+    n = game.main.size // game.main.picks
+    if game.extra:
+        n = min(n, game.extra.size // game.extra.picks)
+    return n
+
+
+def _compositions(total: int, caps: list[int]) -> Iterator[tuple[int, ...]]:
+    """All (x_1..x_m) with 0 <= x_i <= caps[i] and sum = total."""
+    if len(caps) == 1:
+        if total <= caps[0]:
+            yield (total,)
+        return
+    for x in range(min(total, caps[0]) + 1):
+        for rest in _compositions(total - x, caps[1:]):
+            yield (x,) + rest
+
+
+def _hypergeom_split(size: int, picks: int, n: int) -> list[tuple[float, tuple[int, ...]]]:
+    """Exact law of how a draw of `picks` among `size` falls into n disjoint groups of `picks` + the rest."""
+    rest = size - n * picks
+    caps = [picks] * n + [rest]
+    total = comb(size, picks)
+    out = []
+    for x in _compositions(picks, caps):
+        w = 1
+        for xi, ci in zip(x, caps):
+            w *= comb(ci, xi)
+        if w:
+            out.append((w / total, x))
+    return out
+
+
+def exact_disjoint(game: Game, n: int) -> dict[str, Any]:
+    """Exact distribution of the number of winning grids for n pairwise disjoint grids.
+
+    By symmetry it does not depend on which numbers the grids hold: every disjoint
+    series of n grids has exactly the same chances.
+    """
+    if not 1 <= n <= max_disjoint(game):
+        raise ValueError("too many grids to be disjoint")
+    k = game.main.picks
+    big = [i for i, t in enumerate(game.tier_names) if int(t[0]) >= 3]
+    dist = [0.0] * (n + 1)
+    p_big = 0.0
+
+    def add(p: float, results: list[str | None]) -> None:
+        nonlocal p_big
+        dist[sum(r is not None for r in results)] += p
+        if any(r is not None and game.tier_names.index(r) in big for r in results):
+            p_big += p
+
+    main = _hypergeom_split(game.main.size, k, n)
+    if game.has_bonus:
+        others = game.main.size - k  # the bonus is uniform among the non-drawn numbers
+        for p, a in main:
+            for g in range(n + 1):  # group holding the bonus (n = rest)
+                cap = (k - a[g]) if g < n else (game.main.size - n * k - a[n])
+                pb = cap / others
+                if pb:
+                    add(p * pb, [game.tier_name(a[i], int(i == g)) for i in range(n)])
+    else:
+        assert game.extra is not None
+        stars = _hypergeom_split(game.extra.size, game.extra.picks, n)
+        for p, a in main:
+            for q, b in stars:
+                add(p * q, [game.tier_name(a[i], b[i]) for i in range(n)])
+    mean = sum(i * d for i, d in enumerate(dist))
+    var = sum(i * i * d for i, d in enumerate(dist)) - mean ** 2
+    return {"distribution": dist, "p_at_least_one": 1 - dist[0], "p_big": p_big,
+            "std": float(np.sqrt(max(var, 0.0))), "mean": mean}
+
+
+def coverage_curve(game: Game) -> list[dict[str, Any]]:
+    """P(at least one prize) for 1..max disjoint grids, vs the same number of random grids."""
+    p1 = p_any_prize(game)
+    out = []
+    for n in range(1, max_disjoint(game) + 1):
+        ex = exact_disjoint(game, n)
+        out.append({"n_grids": n, "cost_eur": round(n * game.base_price_cents / 100, 2),
+                    "p_at_least_one_prize": ex["p_at_least_one"],
+                    "p_at_least_one_prize_independent": 1 - (1 - p1) ** n,
+                    "p_at_least_one_big": ex["p_big"]})
+    return out
+
+
+def is_disjoint(grids: list[tuple[list[int], list[int] | None]]) -> bool:
+    nums = [x for c, _ in grids for x in c]
+    if len(nums) != len(set(nums)):
+        return False
+    stars = [x for _, e in grids for x in (e or [])]
+    return len(stars) == len(set(stars))
+
+
 def _seed_for(grids: list[tuple[tuple[int, ...], tuple[int, ...] | None]]) -> int:
     key = repr(sorted(grids)).encode()
     return int.from_bytes(hashlib.sha256(key).digest()[:8], "little")
@@ -120,6 +217,53 @@ def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
     """Coverage of a set of grids played on the same draw."""
     n = len(grids)
     m = game.main
+    p1 = p_any_prize(game)
+    probs = game.tier_probabilities()
+    big_names = [t for t in game.tier_names if int(t[0]) >= 3]
+    p_big1 = sum(probs[t] for t in big_names)
+    if is_disjoint(grids) and n <= max_disjoint(game):
+        ex = exact_disjoint(game, n)
+        stats = {"method": "exact", "p_any": ex["p_at_least_one"], "p_big": ex["p_big"],
+                 "std": ex["std"], "dist": ex["distribution"]}
+    else:
+        stats = _simulate_batch(game, grids, n_sim, big_names)
+    nums = [x for c, _ in grids for x in c]
+    optimal = exact_disjoint(game, n)["p_at_least_one"] if n <= max_disjoint(game) else None
+    out: dict[str, Any] = {
+        "n_grids": n,
+        "method": stats["method"],
+        "n_simulations": n_sim if stats["method"] == "simulation" else 0,
+        "distinct_numbers": len(set(nums)),
+        "max_shared_numbers": max((len(set(a) & set(b)) for i, (a, _) in enumerate(grids)
+                                   for (b, _) in grids[i + 1:]), default=0),
+        "p_prize_one_grid": p1,
+        "expected_prizes": round(n * p1, 4),
+        "p_at_least_one_prize": round(stats["p_any"], 5),
+        "p_at_least_one_prize_independent": round(1 - (1 - p1) ** n, 5),
+        "p_at_least_one_prize_optimal": None if optimal is None else round(optimal, 5),
+        "p_at_least_one_big": round(stats["p_big"], 5),
+        "p_at_least_one_big_independent": round(1 - (1 - p_big1) ** n, 5),
+        "big_prize_label": "3 bons numéros ou plus",
+        "std_prizes": round(stats["std"], 4),
+        "std_prizes_independent": round(float(np.sqrt(n * p1 * (1 - p1))), 4),
+        "distribution_winning_grids": [round(float(x), 5) for x in stats["dist"]],
+        "jackpot_probability_any": n / game.n_combinations,
+        "cost_eur": round(n * game.base_price_cents / 100, 2),
+    }
+    if means is not None:
+        ev = expected_value(game, means)
+        out["ev_excl_jackpot_eur"] = round(ev["ev_excl_jackpot_eur"] * n, 3)
+        out["return_excl_jackpot_pct"] = ev["return_excl_jackpot_pct"]
+        out["break_even_jackpot_eur"] = ev["break_even_jackpot_eur"]
+        out["break_even_reachable"] = ev["break_even_reachable"]
+    return out
+
+
+def _simulate_batch(game: Game, grids: list[tuple[list[int], list[int] | None]], n_sim: int,
+                    big_names: list[str]) -> dict[str, Any]:
+    """Seeded Monte-Carlo estimate for grids that share numbers (no closed form used)."""
+    n = len(grids)
+    m = game.main
     key = [(tuple(sorted(c)), None if e is None else tuple(sorted(e))) for c, e in grids]
     rng = np.random.default_rng(_seed_for(key))
     main, extra = _simulate_draws(rng, game, n_sim)
@@ -138,41 +282,7 @@ def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
     tier = _tier_index(game)[hits, xh]        # (n_sim, n)
     won = tier >= 0
     n_won = won.sum(1)
-
-    p1 = p_any_prize(game)
-    p_any = float((n_won >= 1).mean())
-    p_indep = 1 - (1 - p1) ** n
-    # "Significant" prize: rank 3+ correct numbers (Lotto) / 3+ numbers (EuroMillions).
-    big_names = [t for t in game.tier_names if int(t[0]) >= 3]
     big_idx = [game.tier_names.index(t) for t in big_names]
-    probs = game.tier_probabilities()
-    p_big1 = sum(probs[t] for t in big_names)
-    p_big = float(np.isin(tier, big_idx).any(1).mean())
-
-    nums = [x for c, _ in grids for x in c]
-    out: dict[str, Any] = {
-        "n_grids": n,
-        "n_simulations": n_sim,
-        "distinct_numbers": len(set(nums)),
-        "max_shared_numbers": max((len(set(a) & set(b)) for i, (a, _) in enumerate(grids)
-                                   for (b, _) in grids[i + 1:]), default=0),
-        "p_prize_one_grid": p1,
-        "expected_prizes": round(n * p1, 4),
-        "p_at_least_one_prize": round(p_any, 4),
-        "p_at_least_one_prize_independent": round(p_indep, 4),
-        "p_at_least_one_big": round(p_big, 5),
-        "p_at_least_one_big_independent": round(1 - (1 - p_big1) ** n, 5),
-        "big_prize_label": "3 bons numéros ou plus",
-        "std_prizes": round(float(n_won.std()), 4),
-        "std_prizes_independent": round(float(np.sqrt(n * p1 * (1 - p1))), 4),
-        "distribution_winning_grids": [round(float((n_won == i).mean()), 4) for i in range(n + 1)],
-        "jackpot_probability_any": round(n / game.n_combinations, 12),
-        "cost_eur": round(n * game.base_price_cents / 100, 2),
-    }
-    if means is not None:
-        ev = expected_value(game, means)
-        out["ev_excl_jackpot_eur"] = round(ev["ev_excl_jackpot_eur"] * n, 3)
-        out["return_excl_jackpot_pct"] = ev["return_excl_jackpot_pct"]
-        out["break_even_jackpot_eur"] = ev["break_even_jackpot_eur"]
-        out["break_even_reachable"] = ev["break_even_reachable"]
-    return out
+    return {"method": "simulation", "p_any": float((n_won >= 1).mean()),
+            "p_big": float(np.isin(tier, big_idx).any(1).mean()), "std": float(n_won.std()),
+            "dist": [float((n_won == i).mean()) for i in range(n + 1)]}
