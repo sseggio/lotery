@@ -16,10 +16,10 @@ import numpy as np
 
 from .db import Database
 from .engine import backtest as bt
-from .engine import popularity, stats
+from .engine import popularity, probability, stats
 from .engine.data import History, load_history
-from .engine.generator import SLOTS, STRATEGIES, Engine, generate_grids
-from .games import Game
+from .engine.generator import LEGACY_LABELS, SLOTS, STRATEGIES, Engine, excluded_fraction, generate_grids
+from .games import GAMES, Game
 
 log = logging.getLogger(__name__)
 
@@ -235,19 +235,43 @@ def _grid_dict(row) -> dict[str, Any]:
     }
 
 
-def generation_dict(db: Database, gen_row, include_inactive: bool = False) -> dict[str, Any]:
+def _medians(db: Database, game: Game) -> dict[str, float | None]:
+    def compute():
+        h, _ = engine_for(db, game)
+        return probability.prize_medians(h)
+    return _memo(db, game, "prize_medians", compute)
+
+
+def batch_analysis(db: Database, game: Game, grids: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Coverage / expected value of the active grids of a generation (memoised per grid set)."""
+    if not grids:
+        return None
+    pairs = [(g["numbers"], g["extras"]) for g in grids]
+    key = "batch:" + repr(sorted((tuple(c), tuple(e or ())) for c, e in pairs))
+    try:
+        medians = _medians(db, game)
+    except NotFound:
+        medians = None
+    return _memo(db, game, key, lambda: probability.analyse_batch(game, pairs, medians))
+
+
+def generation_dict(db: Database, gen_row, include_inactive: bool = False, analysis: bool = True) -> dict[str, Any]:
     grids = db.grids_for_generation(gen_row["id"], active_only=not include_inactive)
     last = db.query("SELECT draw_date FROM draws WHERE game=? AND draw_id=?",
                     (gen_row["game"], gen_row["last_draw_id"]))
+    out = [_grid_dict(g) for g in grids]
+    game = GAMES.get(gen_row["game"])
     return {
         "id": gen_row["id"],
         "game": gen_row["game"],
         "created_at": gen_row["created_at"],
         "balance": gen_row["balance"],
+        "excluded_pct": round(excluded_fraction(gen_row["balance"]) * 100, 1),
         "last_draw_id": gen_row["last_draw_id"],
         "last_draw_date": last[0]["draw_date"] if last else None,
         "n_draws_used": gen_row["n_draws_used"],
-        "grids": [_grid_dict(g) for g in grids],
+        "grids": out,
+        "analysis": batch_analysis(db, game, out) if analysis and game else None,
     }
 
 
@@ -266,7 +290,8 @@ def regenerate_slot(db: Database, game: Game, generation_id: int, slot: int, bal
     if gen is None or gen["game"] != game.key:
         raise NotFound("Génération introuvable")
     h, eng = engine_for(db, game)
-    existing = {r["slot"]: json.loads(r["numbers"]) for r in db.grids_for_generation(generation_id)}
+    existing = {r["slot"]: (json.loads(r["numbers"]), json.loads(r["extras"]) if r["extras"] else None)
+                for r in db.grids_for_generation(generation_id)}
     res = generate_grids(eng, balance, seed=secrets.randbits(63), existing=existing, only_slot=slot)
     db.insert_grid(generation_id, slot, res[slot])
     return generation_dict(db, db.get_generation(generation_id))
@@ -278,7 +303,7 @@ def latest_generation(db: Database, game: Game) -> dict[str, Any] | None:
 
 
 def history(db: Database, game: Game, limit: int, offset: int) -> list[dict[str, Any]]:
-    return [generation_dict(db, r) for r in db.generations(game.key, limit, offset)]
+    return [generation_dict(db, r, analysis=False) for r in db.generations(game.key, limit, offset)]
 
 
 def score_user_grid(db: Database, game: Game, numbers: list[int], extras: list[int] | None,
@@ -287,8 +312,10 @@ def score_user_grid(db: Database, game: Game, numbers: list[int], extras: list[i
     c = np.array(sorted(numbers)).reshape(1, -1)
     e = None if extras is None else np.array(sorted(extras)).reshape(1, -1)
     s = eng.score(c, e)
-    strat = STRATEGIES["hybride"]
-    return eng._result(strat, balance, c[0], None if e is None else e[0], s, 0, 0.0)
+    res = eng.result(STRATEGIES["aleatoire"], balance, c[0], None if e is None else e[0], s, 0, None)
+    res["details"]["strategy_label"] = "Votre grille"
+    res["details"]["strategy_description"] = "Grille saisie à la main, analysée avec le même modèle."
+    return res
 
 
 # ---- backtest -----------------------------------------------------------
@@ -296,7 +323,7 @@ def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int, balance
              wait: bool = False) -> dict[str, Any]:
     if n_test not in BACKTEST_DRAWS or grids_per_draw not in BACKTEST_GRIDS or balance not in BACKTEST_BALANCES:
         raise BadRequest("Paramètres de backtest non autorisés")
-    key = f"{game.key}:backtest:{_last_id(db, game)}:{n_test}:{grids_per_draw}:{balance:.2f}"
+    key = f"{game.key}:backtest:v2:{_last_id(db, game)}:{n_test}:{grids_per_draw}:{balance:.2f}"
     cached = db.cache_get(key)
     if cached:
         return cached
@@ -320,5 +347,23 @@ def backtest(db: Database, game: Game, n_test: int, grids_per_draw: int, balance
 
 
 def strategies_info() -> list[dict[str, Any]]:
-    return [{"key": s.key, "label": s.label, "description": s.description, "alpha_base": s.alpha_base,
-             "slot": SLOTS.index(s.key) + 1 if s.key in SLOTS else None} for s in STRATEGIES.values()]
+    return [{"key": s.key, "label": s.label, "description": s.description,
+             "slot": None if s.key not in SLOTS else 0} for s in STRATEGIES.values()] + [
+        {"key": k, "label": v, "description": "Méthode retirée (maximisait des fréquences passées).", "slot": None}
+        for k, v in LEGACY_LABELS.items()]
+
+
+def probabilities(db: Database, game: Game) -> dict[str, Any]:
+    """Exact rank probabilities, prize medians and coverage of 4 disjoint vs random grids."""
+    def compute():
+        probs = game.tier_probabilities()
+        medians = _medians(db, game)
+        ev = probability.expected_value(game, medians)
+        return {
+            "tiers": [{"tier": t, "probability": probs[t], "one_in": round(1 / probs[t], 1),
+                       "median_amount_eur": medians.get(t)} for t in game.tier_names],
+            "p_any_prize": probability.p_any_prize(game),
+            "expected_value": ev,
+            "prize_window_draws": probability.PRIZE_WINDOW,
+        }
+    return _memo(db, game, "probabilities", compute)

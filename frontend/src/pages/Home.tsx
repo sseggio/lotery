@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { BalanceControl } from "../components/BalanceControl";
 import { GridCard } from "../components/GridCard";
+import { SeriesAnalysis } from "../components/SeriesAnalysis";
 import { SyncButton } from "../components/Layout";
 import { Ball, Balls, Card, ErrorState, Kpi, Notice, SectionTitle, Skeleton, useNow } from "../components/ui";
 import { api, FreqRow, Generation } from "../lib/api";
 import { useApp } from "../lib/app-context";
-import { fmtDate, fmtDateTime, fmtInt, fmtNum, fmtP, fmtRelative } from "../lib/format";
+import { fmtDate, fmtDateTime, fmtInt, fmtNum, fmtP, fmtPct, fmtRelative } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 
 function NumberList({ title, rows, icon, value }: { title: string; rows?: FreqRow[]; icon: React.ReactNode; value: (r: FreqRow) => string }) {
@@ -84,13 +85,13 @@ export default function Home() {
     const r = bt.data?.results;
     if (!r) return null;
     const rnd = r.find((x) => x.strategy === "aleatoire");
-    const ours = r.filter((x) => ["frequence", "tendance", "hybride", "anti_partage"].includes(x.strategy));
-    const anti = r.find((x) => x.strategy === "anti_partage");
-    if (!rnd || !ours.length || !anti) return null;
+    const cov = r.find((x) => x.strategy === "couverture");
+    const controls = r.filter((x) => ["frequence", "tendance", "retard"].includes(x.strategy));
+    if (!rnd || !cov || !controls.length) return null;
     return {
-      n: bt.data!.n_test_draws, random: rnd.mean_hits, theory: bt.data!.theoretical_mean_hits,
-      ours: ours.reduce((a, x) => a + x.mean_hits, 0) / ours.length,
-      share: (anti.mean_expected_jackpot_share / rnd.mean_expected_jackpot_share - 1) * 100,
+      n: bt.data!.n_test_draws, perDraw: bt.data!.grids_per_draw, random: rnd.mean_hits, theory: bt.data!.theoretical_mean_hits,
+      controls: controls.reduce((a, x) => a + x.mean_hits, 0) / controls.length,
+      covPrize: cov.draws_with_prize_pct, rndPrize: rnd.draws_with_prize_pct,
     };
   })();
   const newerDraws = gen && s?.last_draw && s.last_draw.draw_id > gen.last_draw_id;
@@ -141,7 +142,7 @@ export default function Home() {
       {/* Grids */}
       <section aria-labelledby="grids-title">
         <SectionTitle id="grids-title" title="Vos 4 grilles"
-          subtitle={gen ? <>Calculées le {fmtDateTime(gen.created_at)} sur {fmtInt(gen.n_draws_used)} tirages (jusqu'au {fmtDate(gen.last_draw_date)})</> : "Générées par le moteur statistique"}
+          subtitle={gen ? <>Calculées le {fmtDateTime(gen.created_at)} sur {fmtInt(gen.n_draws_used)} tirages (jusqu'au {fmtDate(gen.last_draw_date)})</> : "Tirées au hasard, sans numéro commun entre elles"}
           action={
             <button className="btn-primary w-full sm:w-auto" onClick={() => generateAll()} disabled={busy !== null || !s || s.total_draws < 30}>
               <Sparkles className={busy === "all" ? "h-4 w-4 animate-pulse" : "h-4 w-4"} aria-hidden />
@@ -150,8 +151,8 @@ export default function Home() {
           } />
         <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
           <div className="text-sm">
-            <div className="font-medium">Priorité de génération</div>
-            <div className="text-xs text-muted">Recalcule les 4 grilles : statistiques historiques ↔ réduction du risque de partage.</div>
+            <div className="font-medium">Filtre anti-partage</div>
+            <div className="text-xs text-muted">Écarte les combinaisons estimées les plus jouées (dates, suites, motifs). Ne change pas la probabilité de gagner, seulement la part espérée en cas de gain.</div>
           </div>
           <BalanceControl />
         </div>
@@ -160,9 +161,10 @@ export default function Home() {
         )}
         {err && <div className="mb-4"><ErrorState message={err} /></div>}
         <p className="mb-3 text-xs leading-relaxed text-muted">
-          Scores = rang face à des milliers de grilles aléatoires (<strong className="font-medium text-fg">50 = grille moyenne</strong>, repère central des barres).
-          Ils ne changent pas la probabilité de gain : 1 chance sur {odds} pour le rang 1, pour toutes les grilles.
+          Chaque grille a exactement 1 chance sur {odds} de remporter le jackpot, comme n'importe quelle autre : les tirages sont
+          indépendants et les fréquences passées ne prédisent rien. Le score anti-partage (50 = grille moyenne) est une estimation.
         </p>
+        {gen?.analysis && info && <div className="mb-4"><SeriesAnalysis a={gen.analysis} odds={info.n_combinations} /></div>}
         <div className="grid gap-4 md:grid-cols-2">
           {(gen?.grids ?? []).map((g) => (
             <GridCard key={g.slot} grid={g} busy={busy === g.slot || busy === "all"}
@@ -174,8 +176,8 @@ export default function Home() {
           <Link to="/algorithmes" className="mt-4 flex flex-col gap-2 rounded-2xl border border-border bg-surface-2/70 p-4 text-sm transition-colors hover:bg-surface-2 sm:flex-row sm:items-center sm:justify-between">
             <span>
               <strong className="font-semibold">Preuve sur {proof.n} tirages passés</strong>
-              <span className="text-muted"> — bons numéros par grille : nos stratégies {fmtNum(proof.ours, 2)} · hasard {fmtNum(proof.random, 2)} · théorie {fmtNum(proof.theory, 2)}.
-                Seul gain mesurable : ≈ +{fmtNum(proof.share, 0)} % de jackpot conservé en cas de gain (estimation).</span>
+              <span className="text-muted"> — bons numéros par grille : méthodes « fréquence / tendance / retard » {fmtNum(proof.controls, 2)} · hasard {fmtNum(proof.random, 2)} · théorie {fmtNum(proof.theory, 2)}.
+                {proof.covPrize != null && proof.rndPrize != null && <> Avec {proof.perDraw} grilles par tirage, au moins un gain sur {fmtPct(proof.covPrize, 0)} des tirages en couverture, contre {fmtPct(proof.rndPrize, 0)} au hasard.</>}</span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">Voir les preuves <ArrowRight className="h-4 w-4" aria-hidden /></span>
           </Link>

@@ -1,26 +1,32 @@
-"""Grid generation: Monte-Carlo candidates + two-objective selection.
+"""Grid generation: uniform randomness, coverage, and a bounded anti-sharing filter.
 
-For each grid slot:
+Why the previous generator was wrong
+------------------------------------
+It *maximised* history-based percentiles (frequency, trend) and then picked
+among the top 1 % of candidates. Since those indicators only change once per
+draw, the same "hot" numbers came back in most grids (one number was in 76 %
+of the "frequency" grids instead of 13 %), and some numbers never appeared.
+Worse, the objective it maximised has no predictive value: draws are
+independent and every combination has the same probability.
 
-1. **Monte-Carlo proposal** — a few thousand distinct candidate combinations
-   are drawn: part tilted toward the slot's statistical objective, part
-   tilted toward unpopular numbers, part uniform. Sampling is without
-   replacement inside a combination (Gumbel top-k), so a grid never contains
-   duplicates.
-2. **Scoring** — each candidate gets
-   * a *statistical score* (0-100): percentile of the slot's objective
-     against uniform random combinations;
-   * an *anti-sharing score* (0-100): share of random combinations estimated
-     to be more popular (see popularity.py).
-3. **Selection** — objective = a * stat + (1 - a) * anti - diversity penalty,
-   where `a` depends on the slot and on the user's balance setting.
-   Candidates sharing more than `max_overlap` numbers with an already chosen
-   grid are rejected. The final pick is drawn among the top candidates
-   (soft-max), so regenerating gives a *different* but equally good grid.
+What the generator does now (see docs/CADRAGE.md, "Probabilités")
+-----------------------------------------------------------------
+1. **Uniform randomness** — every grid is drawn uniformly at random with a
+   cryptographically seeded generator. No number is favoured because of its
+   past frequency.
+2. **Coverage** — the 4 grids of a series never share a number (Lotto: 24
+   distinct numbers out of 45; EuroMillions: 20 numbers and 8 stars). The
+   expected number of prizes is unchanged, but P(at least one prize) is higher
+   and the risk is spread (see probability.py).
+3. **Anti-sharing filter** — combinations among the `excluded` share estimated
+   to be the *most played* (dates <= 31, sequences, slip patterns, last draw...)
+   are rejected; the grid is uniform among the others. This only raises the
+   expected share of a prize. The filter is deliberately bounded (30 % max):
+   chasing the least popular combinations concentrates the grids on a few
+   numbers for a gain of a few percent, on a noisy estimate.
 
-None of this changes the probability of winning, which is identical for
-every combination. The scores describe agreement with past data and the
-estimated risk of sharing a prize.
+History-based strategies (frequency, trend, overdue) are kept only as
+*controls* in the backtest, where they are sampled with a mild tilt.
 """
 from __future__ import annotations
 
@@ -40,44 +46,57 @@ from .strategies import Indicators, combo_scores, compute_indicators, number_vec
 class Strategy:
     key: str
     label: str
-    objective: str | None   # None = uniform random
-    alpha_base: float       # weight of the statistical score at balance 0.5
+    objective: str | None   # history indicator used to tilt sampling (controls only)
     description: str
 
 
 STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
-    Strategy("frequence", "Fréquences historiques", "freq", 0.9,
-             "Privilégie les numéros sortis plus souvent que la moyenne sur les 104 derniers tirages (≈ 1 an)."),
-    Strategy("tendance", "Tendances récentes", "recent", 0.9,
-             "Moyenne mobile exponentielle (demi-vie 12 tirages) : les tirages récents pèsent davantage."),
-    Strategy("hybride", "Hybride statistiques + anti-partage", "composite", 0.5,
-             "Indicateur combiné (fréquence, tendance, paires) équilibré avec le score anti-partage."),
-    Strategy("anti_partage", "Anti-partage", "composite", 0.1,
-             "Priorité aux combinaisons estimées peu jouées pour réduire le risque de partager un gain."),
-    Strategy("retard", "Numéros en retard (contrôle)", "overdue", 1.0,
-             "Numéros absents depuis longtemps. Sert de témoin : l'idée qu'ils « doivent » sortir est une illusion."),
-    Strategy("aleatoire", "Aléatoire uniforme (référence)", None, 0.0,
-             "Tirage parfaitement aléatoire, base de comparaison de toutes les stratégies."),
+    Strategy("couverture", "Hasard couvrant", None,
+             "Tirage uniforme (graine cryptographique), sans numéro commun aux autres grilles de la série, "
+             "hors des combinaisons estimées les plus jouées."),
+    Strategy("aleatoire", "Aléatoire uniforme (référence)", None,
+             "Tirage parfaitement aléatoire et indépendant : base de comparaison de toutes les méthodes."),
+    Strategy("frequence", "Numéros fréquents (témoin)", "freq",
+             "Favorise les numéros sortis plus souvent sur ~1 an. Témoin : le passé ne prédit pas le tirage suivant."),
+    Strategy("tendance", "Tendance récente (témoin)", "recent",
+             "Favorise les numéros sortis récemment (moyenne mobile). Témoin : « numéros chauds » = illusion."),
+    Strategy("retard", "Numéros en retard (témoin)", "overdue",
+             "Favorise les numéros absents depuis longtemps. Témoin : l'idée qu'ils « doivent » sortir est une illusion."),
 )}
 
-SLOTS = ("frequence", "tendance", "hybride", "anti_partage")
-BACKTEST_STRATEGIES = ("aleatoire", "frequence", "tendance", "hybride", "anti_partage", "retard")
+SLOTS = ("couverture",) * 4
+BACKTEST_STRATEGIES = ("aleatoire", "couverture", "frequence", "tendance", "retard")
+# Legacy keys of grids generated before this version (kept readable in the history).
+LEGACY_LABELS = {"hybride": "Hybride (ancienne version)", "anti_partage": "Anti-partage (ancienne version)"}
+
+EXCLUDE_MAX = 0.30
+CONTROL_TILT = 0.6
 
 
-def slot_alpha(strategy: Strategy, balance: float) -> float:
-    """Weight of the statistical score for a strategy given the user's balance (0..1)."""
-    return float(np.clip(strategy.alpha_base + (balance - 0.5) * 0.8, 0.0, 1.0))
+def excluded_fraction(balance: float) -> float:
+    """Share of the most played combinations rejected, from the user setting.
+
+    balance = 1 -> pure uniform randomness (0 %), 0.5 -> 10 %, 0 -> 30 %.
+    """
+    b = float(np.clip(balance, 0.0, 1.0))
+    return round(EXCLUDE_MAX * (1.0 - b) ** 1.585, 4)
 
 
-def _gumbel_topk(rng: np.random.Generator, logits: np.ndarray, k: int, m: int) -> np.ndarray:
-    """m combinations of k distinct indices, sampled with probability ~ softmax(logits)."""
+def _uniform_subsets(rng: np.random.Generator, allowed: np.ndarray, k: int, m: int) -> np.ndarray:
+    """m uniform k-subsets of `allowed` (sorted rows)."""
+    idx = np.argpartition(rng.random((m, len(allowed))), k - 1, axis=1)[:, :k]
+    return np.sort(allowed[idx], axis=1).astype(np.int16)
+
+
+def _tilted_subsets(rng: np.random.Generator, logits: np.ndarray, k: int, m: int, low: int) -> np.ndarray:
+    """m k-subsets sampled with probability ~ softmax(logits) without replacement (Gumbel top-k)."""
     g = rng.gumbel(size=(m, len(logits))) + logits[None, :]
     idx = np.argpartition(-g, k - 1, axis=1)[:, :k]
-    return np.sort(idx, axis=1)
+    return (np.sort(idx, axis=1) + low).astype(np.int16)
 
 
 class Engine:
-    """Everything needed to score combinations at a given point in time."""
+    """Everything needed to generate and describe grids at a given point in time."""
 
     def __init__(self, h: History, model: popularity.PopularityModel | None = None,
                  ref_size: int = 20000, seed: int = 0) -> None:
@@ -87,14 +106,14 @@ class Engine:
         self.model = model or popularity.fit(h)
         rng = np.random.default_rng(seed)
         g = self.game
-        self.ref_c = popularity.random_combinations(rng, g.main.size, g.main.picks, ref_size) + g.main.low - 1
-        self.ref_e = None
+        ref_c = popularity.random_combinations(rng, g.main.size, g.main.picks, ref_size) + g.main.low - 1
+        ref_e = None
         if g.extra:
-            self.ref_e = popularity.random_combinations(rng, g.extra.size, g.extra.picks, ref_size) + g.extra.low - 1
-        ref = combo_scores(self.ind, self.ref_c, self.ref_e)
+            ref_e = popularity.random_combinations(rng, g.extra.size, g.extra.picks, ref_size) + g.extra.low - 1
+        ref = combo_scores(self.ind, ref_c, ref_e)
         self.ref_sorted = {k: np.sort(v) for k, v in ref.items()}
 
-    # ---- scoring ------------------------------------------------------
+    # ---- scoring (descriptive only) -------------------------------------
     def percentile(self, objective: str, raw: np.ndarray) -> np.ndarray:
         ref = self.ref_sorted[objective]
         return 100.0 * np.searchsorted(ref, raw, side="right") / len(ref)
@@ -107,114 +126,111 @@ class Engine:
         out["anti"] = self.model.anti_score(lp)
         return out
 
-    # ---- candidates ---------------------------------------------------
-    def candidates(self, rng: np.random.Generator, strategy: Strategy, m: int = 4000
-                   ) -> tuple[np.ndarray, np.ndarray | None]:
+    def popularity_threshold(self, excluded: float) -> float:
+        """Log-popularity above which a combination is among the `excluded` most played."""
+        if excluded <= 0:
+            return float("inf")
+        assert self.model.ref_logpop is not None
+        return float(np.quantile(self.model.ref_logpop, 1.0 - excluded))
+
+    # ---- sampling -------------------------------------------------------
+    def sample(self, rng: np.random.Generator, excluded: float, avoid: set[int] | None = None,
+               avoid_extra: set[int] | None = None, batch: int = 64) -> tuple[np.ndarray, np.ndarray | None]:
+        """One grid, uniform among combinations outside `avoid` and below the popularity threshold."""
         g = self.game
-        k, H = g.main.picks, g.main.size
-        parts = []
-        n_obj = int(m * 0.45) if strategy.objective else 0
-        n_anti = int(m * 0.35)
-        n_uni = m - n_obj - n_anti
-        if n_obj:
-            parts.append(_gumbel_topk(rng, 0.6 * number_vector(self.ind.main, strategy.objective), k, n_obj))
-        parts.append(_gumbel_topk(rng, -6.0 * self.model.theta, k, n_anti))
-        parts.append(_gumbel_topk(rng, np.zeros(H), k, n_uni))
-        c = np.vstack(parts) + g.main.low
+        allowed = np.array([n for n in range(g.main.low, g.main.high + 1) if n not in (avoid or set())])
+        if len(allowed) < g.main.picks:
+            allowed = np.arange(g.main.low, g.main.high + 1)
+        allowed_e = None
+        if g.extra:
+            allowed_e = np.array([n for n in range(g.extra.low, g.extra.high + 1) if n not in (avoid_extra or set())])
+            if len(allowed_e) < g.extra.picks:
+                allowed_e = np.arange(g.extra.low, g.extra.high + 1)
+        thr = self.popularity_threshold(excluded)
+        for _ in range(200):
+            c = _uniform_subsets(rng, allowed, g.main.picks, batch)
+            e = _uniform_subsets(rng, allowed_e, g.extra.picks, batch) if allowed_e is not None else None
+            ok = np.flatnonzero(self.model.log_popularity(c, e) <= thr)
+            if len(ok):
+                i = int(ok[0])
+                return c[i], None if e is None else e[i]
+        return c[0], None if e is None else e[0]  # pragma: no cover - acceptance is >= 70 %
+
+    def sample_control(self, rng: np.random.Generator, strategy: Strategy, n: int
+                       ) -> tuple[np.ndarray, np.ndarray | None]:
+        """n grids for a backtest control: uniform, or mildly tilted by a history indicator."""
+        g = self.game
+        if strategy.objective is None:
+            c = _uniform_subsets(rng, np.arange(g.main.low, g.main.high + 1), g.main.picks, n)
+            e = _uniform_subsets(rng, np.arange(g.extra.low, g.extra.high + 1), g.extra.picks, n) if g.extra else None
+            return c, e
+        c = _tilted_subsets(rng, CONTROL_TILT * number_vector(self.ind.main, strategy.objective),
+                            g.main.picks, n, g.main.low)
         e = None
         if g.extra and self.ind.extra is not None:
-            E, ke = g.extra.size, g.extra.picks
-            tilt = number_vector(self.ind.extra, strategy.objective) if strategy.objective else np.zeros(E)
-            theta_e = self.model.theta_extra if self.model.theta_extra is not None else np.zeros(E)
-            ep = [
-                _gumbel_topk(rng, 0.6 * tilt, ke, n_obj) if n_obj else np.zeros((0, ke), int),
-                _gumbel_topk(rng, -6.0 * theta_e, ke, n_anti),
-                _gumbel_topk(rng, np.zeros(E), ke, n_uni),
-            ]
-            e = np.vstack(ep) + g.extra.low
-            both = np.hstack([c, e])
-            _, uniq = np.unique(both, axis=0, return_index=True)
-            return c[uniq].astype(np.int16), e[uniq].astype(np.int16)
-        c = np.unique(c, axis=0)
-        return c.astype(np.int16), None
-
-    # ---- selection ----------------------------------------------------
-    def pick(self, rng: np.random.Generator, strategy: Strategy, balance: float,
-             chosen: list[np.ndarray], m: int = 4000, max_overlap: int = 2) -> dict[str, Any]:
-        g = self.game
-        if strategy.objective is None:
-            c = popularity.random_combinations(rng, g.main.size, g.main.picks, 1) + g.main.low - 1
-            e = None
-            if g.extra:
-                e = popularity.random_combinations(rng, g.extra.size, g.extra.picks, 1) + g.extra.low - 1
-            s = self.score(c, e)
-            return self._result(strategy, balance, c[0], None if e is None else e[0], s, 0, 0.0)
-
-        c, e = self.candidates(rng, strategy, m)
-        s = self.score(c, e)
-        alpha = slot_alpha(strategy, balance)
-        obj = alpha * s[f"pct_{strategy.objective}"] + (1 - alpha) * s["anti"]
-        overlap = np.zeros(len(c), dtype=int)
-        for prev in chosen:
-            ov = np.isin(c, prev).sum(1)
-            overlap = np.maximum(overlap, ov)
-            obj = obj - 6.0 * ov
-        obj = np.where(overlap > max_overlap, -np.inf, obj)
-        if not np.isfinite(obj).any():  # extremely unlikely; relax the constraint
-            obj = alpha * s[f"pct_{strategy.objective}"] + (1 - alpha) * s["anti"]
-        top_n = max(20, len(c) // 100)
-        top = np.argsort(-obj)[:top_n]
-        w = np.exp((obj[top] - obj[top].max()) / 2.0)
-        i = int(rng.choice(top, p=w / w.sum()))
-        sub = {key: v[i:i + 1] for key, v in s.items()}
-        return self._result(strategy, balance, c[i], None if e is None else e[i], sub,
-                            int(overlap[i]), float(obj[i]))
+            e = _tilted_subsets(rng, CONTROL_TILT * number_vector(self.ind.extra, strategy.objective),
+                                g.extra.picks, n, g.extra.low)
+        return c, e
 
     def pick_many(self, rng: np.random.Generator, strategy: Strategy, balance: float, n: int,
-                  m: int = 2000) -> list[dict[str, Any]]:
-        """n grids from one candidate pool (used by the backtest, no diversity constraint)."""
-        g = self.game
-        if strategy.objective is None:
-            c = popularity.random_combinations(rng, g.main.size, g.main.picks, n) + g.main.low - 1
-            e = None
-            if g.extra:
-                e = popularity.random_combinations(rng, g.extra.size, g.extra.picks, n) + g.extra.low - 1
-            s = self.score(c, e)
-            idx = np.arange(n)
+                  m: int = 0) -> list[dict[str, Any]]:
+        """n grids for the backtest. "couverture" grids come in disjoint series of 4."""
+        if strategy.key == "couverture":
+            excl = excluded_fraction(balance)
+            rows: list[tuple[np.ndarray, np.ndarray | None]] = []
+            used: set[int] = set()
+            used_e: set[int] = set()
+            for i in range(n):
+                if i % len(SLOTS) == 0:
+                    used, used_e = set(), set()
+                c, e = self.sample(rng, excl, used, used_e)
+                used |= set(int(x) for x in c)
+                if e is not None:
+                    used_e |= set(int(x) for x in e)
+                rows.append((c, e))
+            c = np.vstack([r[0] for r in rows])
+            e = None if rows[0][1] is None else np.vstack([r[1] for r in rows])
         else:
-            c, e = self.candidates(rng, strategy, m)
-            s = self.score(c, e)
-            alpha = slot_alpha(strategy, balance)
-            obj = alpha * s[f"pct_{strategy.objective}"] + (1 - alpha) * s["anti"]
-            top = np.argsort(-obj)[: max(20, len(c) // 100)]
-            w = np.exp((obj[top] - obj[top].max()) / 2.0)
-            idx = rng.choice(top, size=n, replace=len(top) < n, p=w / w.sum())
-        lp = s["logpop"][idx]
+            c, e = self.sample_control(rng, strategy, n)
+        lp = self.model.log_popularity(c, e)
+        anti = self.model.anti_score(lp)
         share = self.model.expected_share(lp)
         return [{
             "numbers": [int(x) for x in c[i]],
             "extras": None if e is None else [int(x) for x in e[i]],
-            "anti_score": float(s["anti"][i]),
-            "expected_share": float(sh),
-        } for i, sh in zip(idx, share)]
+            "anti_score": float(anti[i]),
+            "expected_share": float(share[i]),
+        } for i in range(len(c))]
 
-    def _result(self, strategy: Strategy, balance: float, c: np.ndarray, e: np.ndarray | None,
-                s: dict[str, np.ndarray], overlap: int, objective_value: float) -> dict[str, Any]:
-        stat = float(s["pct_composite"][0])
+    # ---- one grid of a series -------------------------------------------
+    def pick(self, rng: np.random.Generator, balance: float, others: list[tuple[list[int], list[int] | None]]
+             ) -> dict[str, Any]:
+        excl = excluded_fraction(balance)
+        avoid = {int(x) for c, _ in others for x in c}
+        avoid_e = {int(x) for _, e in others for x in (e or [])}
+        c, e = self.sample(rng, excl, avoid, avoid_e)
+        s = self.score(c.reshape(1, -1), None if e is None else e.reshape(1, -1))
+        overlap = max((len(set(c.tolist()) & set(o)) for o, _ in others), default=0)
+        return self.result(STRATEGIES["couverture"], balance, c, e, s, overlap, excl)
+
+    def result(self, strategy: Strategy, balance: float, c: np.ndarray, e: np.ndarray | None,
+               s: dict[str, np.ndarray], overlap: int, excluded: float | None) -> dict[str, Any]:
         anti = float(s["anti"][0])
         return {
             "strategy": strategy.key,
             "numbers": [int(x) for x in c],
             "extras": None if e is None else [int(x) for x in e],
-            "stat_score": round(stat, 1),
+            # Kept for the storage schema: descriptive agreement with past frequencies.
+            # It is NOT a quality score and is not shown as one.
+            "stat_score": round(float(s["pct_composite"][0]), 1),
             "anti_score": round(anti, 1),
-            "global_score": round(balance * stat + (1 - balance) * anti, 1),
-            "details": self.explain(strategy, balance, c, e, s, overlap),
+            "global_score": round(anti, 1),
+            "details": self.explain(strategy, c, e, s, overlap, excluded),
         }
 
-    # ---- explanation --------------------------------------------------
-    def explain(self, strategy: Strategy, balance: float, c: np.ndarray, e: np.ndarray | None,
-                s: dict[str, np.ndarray], overlap: int) -> dict[str, Any]:
+    # ---- explanation ----------------------------------------------------
+    def explain(self, strategy: Strategy, c: np.ndarray, e: np.ndarray | None,
+                s: dict[str, np.ndarray], overlap: int, excluded: float | None) -> dict[str, Any]:
         g = self.game
         m = self.ind.main
         H, k = g.main.size, g.main.picks
@@ -238,7 +254,6 @@ class Engine:
             lo = (int(n) // 10) * 10
             label = f"{max(lo, 1)}-{min(lo + 9, H)}"
             decades[label] = decades.get(label, 0) + 1
-        top_q = max(5, H // 3)
 
         def pl(n: int, word: str) -> str:
             return f"{n} {word}{'s' if n > 1 else ''}"
@@ -247,33 +262,28 @@ class Engine:
             return f"{x:.2f}".replace(".", ",")
 
         reasons = []
-        if strategy.objective == "freq":
-            nb = int((rank_freq[ci] <= top_q).sum())
-            reasons.append(f"{nb} sur {k} parmi les {top_q} numéros les plus fréquents des {m.window} derniers tirages")
-        elif strategy.objective == "recent":
-            nb = int((rank_recent[ci] <= top_q).sum())
-            reasons.append(f"{nb} sur {k} parmi les {top_q} numéros les plus présents récemment (moyenne mobile pondérée)")
-        elif strategy.objective in ("composite",):
-            reasons.append(
-                f"Indicateur combiné : fréquence {s['pct_freq'][0]:.0f}/100, tendance {s['pct_recent'][0]:.0f}/100, "
-                f"paires {s['pct_pairs'][0]:.0f}/100")
+        if excluded is not None:
+            if excluded > 0:
+                reasons.append(f"Tirée au hasard parmi les combinaisons hors des {excluded * 100:.0f} % estimées "
+                               "les plus jouées")
+            else:
+                reasons.append("Tirée parfaitement au hasard (aucun filtre)")
+            reasons.append("Aucun numéro en commun avec les autres grilles de la série" if overlap == 0
+                           else f"Partage {pl(overlap, 'numéro')} avec une autre grille de la série")
+        reasons.append(f"Jackpot : 1 chance sur {g.n_combinations:,}".replace(",", " ") + ", comme toute grille")
         high31 = int((c > 31).sum())
-        if high31:
-            reasons.append(f"{pl(high31, 'numéro')} > 31, hors de la plage des dates de naissance")
-        else:
-            reasons.append("Tous les numéros ≤ 31 : combinaison de type « dates », souvent jouée")
+        reasons.append(f"{pl(high31, 'numéro')} > 31, hors de la plage des dates de naissance" if high31
+                       else "Tous les numéros ≤ 31 : combinaison de type « dates », souvent jouée")
         run = int(max_consecutive_run(c2)[0])
         reasons.append("Aucun numéro consécutif" if run == 1 else f"Plus longue suite : {run} numéros consécutifs")
-        rel = pop["relative_popularity"]
-        reasons.append(f"Popularité estimée ×{fr(rel)} par rapport à une grille moyenne (estimation)")
+        reasons.append(f"Popularité estimée ×{fr(pop['relative_popularity'])} par rapport à une grille moyenne")
         if pop["patterns"]:
             reasons.append("Motifs repérés : " + ", ".join(pop["patterns"]))
-        if overlap:
-            reasons.append(f"Partage au plus {pl(overlap, 'numéro')} avec les grilles précédentes")
         return {
             "strategy_label": strategy.label,
             "strategy_description": strategy.description,
-            "alpha": round(slot_alpha(strategy, balance), 2),
+            "excluded_pct": None if excluded is None else round(excluded * 100, 1),
+            "alpha": 0.0,  # legacy field (old stat/anti weighting), no longer used
             "scores": {
                 "frequence": round(float(s["pct_freq"][0]), 1),
                 "tendance": round(float(s["pct_recent"][0]), 1),
@@ -294,19 +304,19 @@ class Engine:
 
 
 def generate_grids(engine: Engine, balance: float, seed: int | None = None,
-                   slots: tuple[str, ...] = SLOTS, existing: dict[int, list[int]] | None = None,
+                   slots: tuple[str, ...] = SLOTS,
+                   existing: dict[int, tuple[list[int], list[int] | None]] | None = None,
                    only_slot: int | None = None) -> dict[int, dict[str, Any]]:
-    """Generate the 4 complementary grids (or a single slot, avoiding the others)."""
+    """Generate a series of 4 disjoint grids (or a single slot, disjoint from the others)."""
     rng = np.random.default_rng(seed)
     out: dict[int, dict[str, Any]] = {}
-    chosen: list[np.ndarray] = []
     if only_slot is not None:
-        chosen = [np.array(v) for s, v in (existing or {}).items() if s != only_slot]
-        strat = STRATEGIES[slots[only_slot - 1]]
-        out[only_slot] = engine.pick(rng, strat, balance, chosen)
+        others = [v for s, v in (existing or {}).items() if s != only_slot]
+        out[only_slot] = engine.pick(rng, balance, others)
         return out
-    for i, key in enumerate(slots, start=1):
-        res = engine.pick(rng, STRATEGIES[key], balance, chosen)
+    chosen: list[tuple[list[int], list[int] | None]] = []
+    for i in range(1, len(slots) + 1):
+        res = engine.pick(rng, balance, chosen)
         out[i] = res
-        chosen.append(np.array(res["numbers"]))
+        chosen.append((res["numbers"], res["extras"]))
     return out

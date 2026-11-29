@@ -309,6 +309,11 @@ async def popularity(game: Annotated[GameKey, Path()]):
     return await _call(services.popularity_info, get_db(), _game(game))
 
 
+@app.get("/api/{game}/probabilities")
+async def probabilities(game: Annotated[GameKey, Path()]):
+    return await _call(services.probabilities, get_db(), _game(game))
+
+
 @app.get("/api/{game}/backtest")
 async def backtest(game: Annotated[GameKey, Path()],
                    n_draws: Annotated[int, Query(ge=50, le=300)] = 100,

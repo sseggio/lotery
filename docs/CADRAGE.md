@@ -145,27 +145,59 @@ using the ratio of all-country winners to Belgian winners on the low ranks.
 - The patterns are weighted by literature priors, not by Belgian data.
 - **The probability of winning is unchanged.** Only the expected amount *if you win* changes.
 
-### 4.2 Generating the 4 grids
+### 4.2 Generating the 4 grids (rewritten in November 2026)
 
-| Grid | Strategy | Statistical weight α (balanced setting) |
+**Why the first version was wrong.** It *maximised* history-based percentiles (frequency, trend)
+and then drew among the top 1% of candidates. Those indicators only change once per draw, so the
+same numbers came back again and again. On real data (150 series), number 4 was in **76%** of the
+"frequency" grids (13% expected), and numbers 7 and 33 never appeared. The most frequent number came
+out 2.7× more often than chance. Worse, what it maximised has no predictive value (see 4.3).
+
+**What the generator does now** (`backend/app/engine/generator.py`):
+1. **Uniform randomness.** Each grid is drawn uniformly, with a numpy generator seeded from
+   `secrets.randbits(63)`. No number is favoured because of its past.
+2. **Coverage.** The 4 grids of a series never share a number (Lotto: 24 of 45; EuroMillions: 20 numbers
+   and 8 stars). Regenerating one grid keeps it disjoint from the other three.
+3. **Bounded anti-sharing filter.** Combinations among the `x` % estimated to be the *most played* are
+   rejected, and the grid is uniform among the rest. The setting maps to: Hasard pur 0%, Équilibré 10%,
+   Anti-partage 30% (`x = 30 × (1 − balance)^1.585`). The filter is capped because chasing the *least*
+   popular combinations concentrates the grids on a few numbers for very little gain. On real data:
+
+| Filter (Lotto) | Per-number frequency vs chance (min…max) | Expected jackpot share |
 |---|---|---|
-| 1 | Historical frequencies | 0.9 |
-| 2 | Recent trends | 0.9 |
-| 3 | Hybrid (frequency + trend + pairs) **+ anti-sharing** | 0.5 |
-| 4 | Anti-sharing first | 0.1 |
+| none | 0.99…1.01 | reference |
+| exclude 10% most played | 0.82…1.09 | +1.2% |
+| exclude 30% most played | 0.52…1.32 | +2.3% |
+| keep only the 10% least played (old approach) | 0.06…2.85 | +5.8% |
 
-Each grid is generated in four steps:
+After the rewrite, 150 real series use all 45 numbers, and the most frequent one appears at most 1.18× its
+expected rate (regression tests: χ² uniformity, no number missing, disjoint grids).
 
-1. Draw Monte-Carlo candidates.
-2. Compute each candidate's objective as α·statistical percentile + (1−α)·anti-sharing score − 6 × the number of numbers shared with the grids already chosen.
-3. Reject any candidate sharing more than **2 numbers** with another grid.
-4. Draw the final grid at random from the top 1% (soft-max). Regenerating therefore gives a different grid of the same quality.
+### 4.3 Probabilities: what the player can and cannot change
 
-The user setting (Statistiques / Équilibre / Anti-partage, or a 0–100% slider) shifts every α by
-±0.4 and recomputes the 4 grids. Each grid shows three scores: **statistique** (combined
-indicator, percentile against random grids), **anti-partage** (share of random grids judged more
-popular) and **global** (weighted by the setting). It also shows the detailed criteria: ranks and
-gaps of each number, popularity, structure, patterns detected, overlap with the other grids.
+Calculations by the `probabilist` agent (`.claude/agents/probabilist.md`) on 1,139 real draws per game:
+
+- **Draws are random.** χ² uniformity test: Lotto p = 0.10, EuroMillions p = 0.34.
+- **The past does not predict the next draw.** In walk-forward, the correlation between a number's frequency over 104 draws and
+  its appearance in the next draw is r = 0.0005 (p = 0.91) for Lotto and r = 0.0012 (p = 0.79) for EuroMillions.
+- **Exact probabilities.** Any Lotto prize: 1 in 10.67. Any EuroMillions prize: 1 in 12.97. Jackpot: 1 in 8,145,060 / 139,838,160.
+- **Coverage, 4 grids.** The expected number of prizes is fixed (0.375 Lotto, 0.308 EuroMillions). Disjoint grids raise
+  P(at least one prize) and lower the variance:
+
+| | 4 random grids | 4 disjoint grids | Variance of number of winning grids |
+|---|---|---|---|
+| Lotto | 32.55% | **36.06%** | −23% |
+| EuroMillions | 27.45% | **29.29%** | −14% |
+
+- **Expected value.** With the median Belgian amounts per rank over 2 years, the return excluding the jackpot is about
+  30% of the stake for Lotto and 18% for EuroMillions. Unshared, a grid only breaks even with a jackpot of about
+  €8.5M (Lotto) or €290M (EuroMillions).
+- **Sharing.** E[share] = (1 − e^{−λ})/λ. In the Belgian data, a Lotto draw made only of numbers ≤ 31 has 1.6× more
+  rank-5 winners than expected (Spearman ρ = 0.48 between "numbers ≤ 31" and winners/expected).
+
+Each series shows these figures (`analysis` field of a generation: seeded Monte-Carlo simulation of 200,000 draws
+compared with the exact formula for independent grids). The *Algorithmes* page shows the exact table per rank
+(`GET /api/{game}/probabilities`).
 
 ## 5. Evaluating the algorithms (backtest)
 
@@ -184,21 +216,19 @@ gaps of each number, popularity, structure, patterns detected, overlap with the 
 - **Real return** computed with the official amounts per rank of each draw.
 - Mean anti-sharing score and expected jackpot share.
 
-**Results (200 Lotto draws, Dec 2024 → Nov 2026, 2,000 grids per strategy):**
+**Results (200 Lotto draws up to Nov 2026, 10 grids per draw, balanced setting):**
 
-| Strategy | Correct numbers / grid | p vs theory | Expected jackpot share |
-|---|---|---|---|
-| Uniform random | 0.800 | 0.98 | 83.8% |
-| Frequencies | 0.828 | 0.44 | 88.6% |
-| Trends | 0.810 | 0.77 | 88.3% |
-| Hybrid | 0.842 | 0.21 | 89.4% |
-| Anti-sharing | 0.841 | 0.23 | **90.2%** |
-| Overdue numbers (control) | 0.742 | 0.14 | 83.4% |
+| Strategy | Correct numbers / grid | p vs theory | Draws with ≥ 1 prize | Expected jackpot share |
+|---|---|---|---|---|
+| Uniform random | 0.780 | 0.25 | 57.0% | 83.7% |
+| **Coverage (current generator)** | 0.810 | 0.57 | **71.5%** | 84.7% |
+| Frequencies (control) | 0.797 | 0.91 | 55.5% | 83.9% |
+| Trends (control) | 0.841 | 0.09 | 59.0% | 83.6% |
+| Overdue numbers (control) | 0.772 | 0.21 | 59.0% | 83.5% |
 
-**Conclusion.** No strategy does significantly better than chance on the number of correct numbers,
-as theory predicts. The gaps are the same size as the confidence intervals. On the other hand, the
-anti-sharing strategy increases the share of the jackpot kept if you win (+7.6% relative to random
-at Lotto, according to the model). This is the only measurable lever, and it remains an estimate.
+**Conclusion.** No method beats chance on the number of correct numbers, as theory predicts. Coverage
+spreads the risk (more draws with at least one prize, same mean), and the filter slightly raises the expected
+share. The history-based methods are kept only as controls.
 
 > A methodological note learned during development: a naive test that treats the grids of one draw as
 > independent produced "significant" p-values (0.006). They disappear with the correct inference.
@@ -225,13 +255,15 @@ honesty messages built into the UI.
 
 ## 7. Quality
 
-- 39 tests (`backend/tests`):
+- 44 tests (`backend/tests`):
   - official rules and exact probabilities;
   - parser (valid draws, rejected cases, the API's padded `drawType`);
   - no duplicates on sync;
   - sync behaviour when the source is down;
   - throttling;
-  - rule compliance of 180 generated batches (count, range, no duplicates, extras, 4 different grids, overlap ≤ 2);
+  - rule compliance of 90 generated series (count, range, no duplicates, extras, 4 disjoint grids);
+  - **uniformity** of the generator (χ² over 400 series, no number missing) and bounded bias under the default filter;
+  - batch analysis checked against the exact probabilities (single grid, 4 disjoint grids);
   - single-slot regeneration;
   - popularity model (planted preferences recovered);
   - **no look-ahead** in the backtest;
@@ -244,4 +276,4 @@ honesty messages built into the UI.
   - CSP and security headers;
   - generic errors returned to the client;
   - non-root, read-only container.
-- Review agents (`.claude/agents/`): `security-auditor` and `ui-challenger`.
+- Review agents (`.claude/agents/`): `security-auditor`, `ui-challenger` and `probabilist` (re-derives every probability, simulates the generator, hunts statistical traps).

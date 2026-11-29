@@ -15,6 +15,7 @@ export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false
   const [copied, setCopied] = useState(false);
   const d = grid.details;
   const pop = d.popularity;
+  const legacy = grid.strategy !== "couverture";
 
   async function copy() {
     const txt = grid.numbers.join(" - ") + (grid.extras ? `  ★ ${grid.extras.join(" - ")}` : "");
@@ -51,18 +52,19 @@ export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false
         <Balls key={grid.id} numbers={grid.numbers} extras={grid.extras} size={compact ? "md" : "lg"} label={`Grille ${grid.slot}`} />
       </div>
 
-      <div className="relative mt-4 grid grid-cols-1 gap-2.5 px-4 sm:grid-cols-3 sm:gap-4 sm:px-5">
-        <ScoreBar label="Statistique" value={grid.stat_score} hint="Adéquation aux tendances historiques (percentile vs grilles aléatoires). N'augmente pas la probabilité de gain." />
-        <ScoreBar label="Anti-partage (estim.)" value={grid.anti_score} tone="good" hint="Estimation : part des grilles aléatoires jugées plus populaires que celle-ci." />
-        <ScoreBar label="Combiné" value={grid.global_score} tone="neutral" hint="Combinaison des deux scores selon votre réglage." />
+      <div className={cx("relative mt-4 grid grid-cols-1 gap-2.5 px-4 sm:gap-4 sm:px-5", legacy && "sm:grid-cols-2")}>
+        <ScoreBar label="Anti-partage (estimation)" value={grid.anti_score} tone="good" hint="Part des grilles aléatoires jugées plus jouées que celle-ci. Ne change pas la probabilité de gain, seulement la part espérée en cas de gain." />
+        {legacy && <ScoreBar label="Statistique (ancienne méthode)" value={grid.stat_score} hint="Accord avec les fréquences passées. Sans valeur prédictive : retiré des nouvelles grilles." />}
       </div>
 
       <div className="relative mt-4 flex flex-wrap gap-1.5 px-4 sm:px-5">
         <span className="chip">
           Jouée ≈ ×{fmtNum(pop.relative_popularity)} vs grille moyenne
         </span>
-        <span className="chip border-good/30 text-good">
-          ≈ {pop.gain_vs_average_pct >= 0 ? "+" : ""}{fmtPct(pop.gain_vs_average_pct, 0)} de jackpot si gain
+        <span className={cx("chip", Math.round(pop.gain_vs_average_pct) > 0 && "border-good/30 text-good")}
+          title="Part du jackpot espérée en cas de gain, par rapport à une grille moyenne (estimation)">
+          {Math.round(pop.gain_vs_average_pct) === 0 ? "Part de jackpot ≈ moyenne"
+            : <>≈ {pop.gain_vs_average_pct > 0 ? "+" : "−"}{fmtPct(Math.abs(pop.gain_vs_average_pct), 0)} de jackpot si gain</>}
         </span>
         <span className="chip">Somme {d.structure.sum}</span>
         <span className="chip">{plural(d.structure.odd, "impair")} · {plural(d.structure.even, "pair")}</span>
@@ -100,7 +102,7 @@ export function GridCard({ grid, onRegenerate, onFavorite, busy, compact = false
                   ))}
                 </tbody>
               </table>
-              <p className="mt-1 text-[11px] text-muted">* sur les 104 derniers tirages · poids statistique {Math.round(d.alpha * 100)} % / anti-partage {Math.round((1 - d.alpha) * 100)} %</p>
+              <p className="mt-1 text-[11px] text-muted">* sur les 104 derniers tirages, à titre descriptif : ces chiffres n'ont pas servi à choisir la grille et ne prédisent rien.</p>
             </div>
           </div>
         )}

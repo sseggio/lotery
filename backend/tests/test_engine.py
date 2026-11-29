@@ -7,7 +7,7 @@ from app.engine import popularity, stats
 from app.engine.backtest import run_backtest
 from app.engine.data import load_history
 from app.engine.features import consecutive_pairs, longest_equal_step, max_consecutive_run
-from app.engine.generator import SLOTS, Engine, generate_grids
+from app.engine.generator import SLOTS, Engine, excluded_fraction, generate_grids
 from conftest import load_into, synthetic_draws
 
 
@@ -95,29 +95,88 @@ def test_generated_grids_respect_rules(db, game_key):
             vals = [set(x["numbers"]) for x in grids.values()]
             for i in range(4):
                 for j in range(i + 1, 4):
-                    assert len(vals[i] & vals[j]) <= 2  # diversity constraint
+                    assert not vals[i] & vals[j]  # a series covers distinct numbers
+            if g.extra:
+                stars = [set(x["extras"]) for x in grids.values()]
+                assert len(set().union(*stars)) == 4 * g.extra.picks
 
 
 def test_regenerate_single_slot_avoids_others(db, lotto):
     load_into(db, lotto, synthetic_draws(lotto, 200, seed=6))
     eng = Engine(load_history(db, lotto), ref_size=3000)
     grids = generate_grids(eng, 0.5, seed=1)
-    existing = {s: g["numbers"] for s, g in grids.items()}
+    existing = {s: (g["numbers"], g["extras"]) for s, g in grids.items()}
     for seed in range(10):
         new = generate_grids(eng, 0.5, seed=100 + seed, existing=existing, only_slot=2)
         assert list(new) == [2]
         for s in (1, 3, 4):
-            assert len(set(new[2]["numbers"]) & set(existing[s])) <= 2
+            assert not set(new[2]["numbers"]) & set(existing[s][0])
 
 
-def test_balance_moves_scores(db, lotto):
+@pytest.mark.parametrize("game_key", ["lotto", "euromillions"])
+def test_pure_random_setting_is_uniform(db, game_key):
+    """Regression for "always the same numbers": with no filter, every number must come out
+    as often as chance predicts (chi-square), and none may be missing."""
+    from scipy import stats as sps
+
+    from app.games import GAMES
+
+    g = GAMES[game_key]
+    load_into(db, g, synthetic_draws(g, 200, seed=11))
+    eng = Engine(load_history(db, g), ref_size=3000)
+    counts = np.zeros(g.main.size)
+    n_batches = 400
+    for seed in range(n_batches):
+        for gr in generate_grids(eng, 1.0, seed=seed).values():
+            counts[np.array(gr["numbers"]) - 1] += 1
+    assert counts.min() > 0
+    expected = n_batches * 4 * g.main.picks / g.main.size
+    # Grids of a series are disjoint, which makes counts *less* variable than multinomial:
+    # the plain chi-square test is conservative here.
+    p = sps.chisquare(counts, np.full(g.main.size, expected)).pvalue
+    assert p > 0.001
+    assert counts.max() / expected < 1.3
+
+
+def test_default_filter_keeps_numbers_balanced(db, lotto):
+    load_into(db, lotto, synthetic_draws(lotto, 200, seed=12))
+    eng = Engine(load_history(db, lotto), ref_size=3000)
+    counts = np.zeros(lotto.main.size)
+    for seed in range(300):
+        for gr in generate_grids(eng, 0.5, seed=seed).values():
+            counts[np.array(gr["numbers"]) - 1] += 1
+    expected = counts.sum() / lotto.main.size
+    assert counts.min() > 0.5 * expected and counts.max() < 1.6 * expected
+
+
+def test_filter_avoids_most_played(db, lotto):
     load_into(db, lotto, synthetic_draws(lotto, 200, seed=8))
     eng = Engine(load_history(db, lotto), ref_size=3000)
-    stat_heavy = np.mean([g["stat_score"] for s in range(8) for g in generate_grids(eng, 1.0, seed=s).values()])
-    anti_heavy = np.mean([g["anti_score"] for s in range(8) for g in generate_grids(eng, 0.0, seed=s).values()])
-    anti_of_stat = np.mean([g["anti_score"] for s in range(8) for g in generate_grids(eng, 1.0, seed=s).values()])
-    assert anti_heavy > anti_of_stat
-    assert stat_heavy > 60
+    pure = np.mean([g["anti_score"] for s in range(10) for g in generate_grids(eng, 1.0, seed=s).values()])
+    filt = [g for s in range(10) for g in generate_grids(eng, 0.0, seed=s).values()]
+    assert np.mean([g["anti_score"] for g in filt]) > pure
+    assert all(g["anti_score"] >= 29 for g in filt)  # never among the 30 % most played (ref noise)
+
+
+def test_batch_analysis_matches_exact(lotto, euromillions):
+    from app.engine import probability
+
+    # One grid: the simulation must agree with the exact hypergeometric probability.
+    one = probability.analyse_batch(lotto, [([1, 9, 17, 25, 33, 41], None)], n_sim=200_000)
+    p = probability.p_any_prize(lotto)
+    se = np.sqrt(p * (1 - p) / 200_000)
+    assert abs(one["p_at_least_one_prize"] - p) < 5 * se
+    # 4 disjoint grids beat 4 independent random grids on P(at least one prize)
+    # (exact values: 36.06 % vs 32.55 % for Lotto).
+    grids = [(list(range(1 + 6 * i, 7 + 6 * i)), None) for i in range(4)]
+    a = probability.analyse_batch(lotto, grids)
+    assert a["p_at_least_one_prize_independent"] == pytest.approx(0.3255, abs=5e-4)
+    assert a["p_at_least_one_prize"] == pytest.approx(0.3606, abs=4e-3)
+    assert a["expected_prizes"] == pytest.approx(4 * p, abs=1e-4)
+    em = [(list(range(1 + 5 * i, 6 + 5 * i)), [1 + 2 * i, 2 + 2 * i]) for i in range(4)]
+    b = probability.analyse_batch(euromillions, em)
+    assert b["p_at_least_one_prize"] == pytest.approx(0.2929, abs=4e-3)
+    assert b["p_at_least_one_prize"] > b["p_at_least_one_prize_independent"]
 
 
 # ---- popularity model ----------------------------------------------------------

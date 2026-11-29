@@ -5,41 +5,84 @@ import {
 } from "recharts";
 import { axisProps, useChartColors } from "../components/charts";
 import { Balls, Card, cx, ErrorState, Notice, ScoreBar, SectionTitle, Segmented, Skeleton } from "../components/ui";
-import { api, Backtest, GameInfo, PopularityInfo } from "../lib/api";
+import { api, Backtest, GameInfo, PopularityInfo, Probabilities } from "../lib/api";
 import { useApp } from "../lib/app-context";
 import { fmtDate, fmtInt, fmtNum, fmtP, fmtPct, fmtShort } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 
 const METHODS = [
-  { name: "Analyse fréquentielle (pondérée)", what: "Compte les sorties de chaque numéro sur ~1 an et les compare à l'attendu (z-score).",
-    pro: "Décrit fidèlement le passé ; détecterait une machine biaisée sur un très grand nombre de tirages.",
-    con: "Sur 100 tirages, les écarts observés sont du même ordre que le bruit aléatoire (test du χ²).",
-    use: "Grille 1 : oriente le choix vers les numéros sortis plus souvent." },
-  { name: "Moyenne mobile & pondération des tirages récents", what: "Moyenne mobile exponentielle (demi-vie 12 tirages) : les tirages récents pèsent davantage.",
-    pro: "Capte des « tendances » de court terme, visualisables dans les graphiques d'évolution.",
-    con: "Sans mémoire physique dans les boules, une tendance passée ne se prolonge pas.",
-    use: "Grille 2 : tendances récentes." },
-  { name: "Analyse temporelle (retards)", what: "Nombre de tirages depuis la dernière apparition, écart moyen, régularité.",
-    pro: "Utile pour décrire l'historique.", con: "Croire qu'un numéro « doit » sortir est l'erreur du joueur : la probabilité reste 6/45 à chaque tirage.",
-    use: "Stratégie témoin « Numéros en retard » dans le backtest uniquement." },
-  { name: "Corrélations entre numéros (paires, triplets)", what: "Co-occurrences comparées à l'attendu et au maximum attendu par hasard.",
-    pro: "Repère d'éventuelles associations anormales.", con: "Avec 990 paires possibles, certaines sortent souvent par simple hasard (comparaisons multiples).",
-    use: "Composante « paires » de l'indicateur combiné (grille 3)." },
-  { name: "Modèles probabilistes", what: "Loi hypergéométrique (nombre de bons numéros), lissage bayésien des fréquences, test du χ².",
-    pro: "Donne la référence exacte : 0,8 bon numéro en moyenne par grille au Lotto, quelle que soit la stratégie.",
-    con: "Confirme qu'aucune combinaison n'est plus probable qu'une autre.", use: "Sert de base de comparaison à toutes les stratégies." },
-  { name: "Simulation Monte-Carlo", what: "Des milliers de grilles candidates sont tirées puis notées ; des grilles aléatoires servent de référence pour les percentiles.",
-    pro: "Explore efficacement l'espace des combinaisons et respecte toutes les contraintes (diversité, règles).",
-    con: "Optimise des scores, pas la probabilité de gain.", use: "Moteur de génération des 4 grilles." },
-  { name: "Modèle de popularité (anti-partage)", what: "Estime à quel point une combinaison est jouée, à partir du nombre réel de gagnants belges par rang.",
-    pro: "Seule dimension où un choix peut changer l'espérance de gain : moins de co-gagnants = part plus grosse.",
-    con: "Estimation indirecte : la Loterie ne publie pas les grilles jouées. Ne change pas la probabilité de gagner.",
-    use: "Score anti-partage de toutes les grilles ; grilles 3 et 4." },
+  { name: "Tirage uniforme (graine cryptographique)", what: "Chaque grille est tirée au hasard parmi toutes les combinaisons autorisées, avec une graine issue du générateur cryptographique du système.",
+    pro: "Aucun numéro n'est favorisé ni oublié : sur des milliers de séries, chaque numéro sort aussi souvent que le hasard le prévoit (test χ² en intégration continue).",
+    con: "Ne « bat » pas le hasard : c'est impossible, chaque combinaison a la même probabilité.", use: "Base de toutes les grilles générées." },
+  { name: "Couverture (grilles disjointes)", what: "Les 4 grilles d'une série n'ont aucun numéro commun (Lotto : 24 numéros sur 45 ; EuroMillions : 20 numéros et 8 étoiles).",
+    pro: "À coût égal, augmente la probabilité d'au moins un gain (Lotto : 36,1 % contre 32,6 % pour 4 grilles au hasard ; EuroMillions : 29,3 % contre 27,5 %) et réduit la variance.",
+    con: "Le nombre moyen de gains est inchangé (0,375 par série au Lotto) : on répartit le risque, on ne crée pas de chance.", use: "Les 4 grilles du tableau de bord." },
+  { name: "Modèle de popularité (anti-partage)", what: "Estime à quel point une combinaison est jouée, à partir du nombre réel de gagnants belges par rang. Les combinaisons estimées les plus jouées sont écartées (0 à 30 % selon le réglage).",
+    pro: "Seul levier sur l'espérance : moins de co-gagnants = part plus grosse. Au Lotto, un tirage de 6 numéros ≤ 31 a 1,6× plus de gagnants du rang 5 que prévu.",
+    con: "Estimation indirecte, gain modeste (+1 à +2 % de part espérée). Filtrer davantage concentrerait les grilles sur quelques numéros : le filtre est donc plafonné.",
+    use: "Filtre appliqué à toutes les grilles ; score anti-partage." },
+  { name: "Analyse fréquentielle, tendances, retards", what: "Fréquence sur ~1 an, moyenne mobile exponentielle, tirages depuis la dernière sortie.",
+    pro: "Décrit fidèlement le passé (pages Statistiques).",
+    con: "Sur 2016–2026, la fréquence passée d'un numéro n'a aucune corrélation avec sa sortie au tirage suivant (r = 0,0005, p = 0,91 au Lotto). Croire qu'un numéro « doit » sortir est l'erreur du joueur.",
+    use: "Témoins dans le backtest uniquement. L'ancienne version les maximisait, d'où les mêmes numéros dans toutes les grilles." },
+  { name: "Loi hypergéométrique et calcul exact", what: "Probabilité exacte de chaque rang, espérance du nombre de bons numéros, retour moyen d'après les gains médians réels.",
+    pro: "Donne la référence : 0,8 bon numéro par grille au Lotto, 1 gain sur 10,7 grilles, retour moyen hors jackpot ≈ 30 % de la mise.",
+    con: "Confirme qu'aucune combinaison n'est plus probable qu'une autre et que l'espérance reste inférieure à la mise.", use: "Tableau des probabilités et analyse de chaque série." },
 ];
 
 const SHORT: Record<string, string> = {
-  aleatoire: "Hasard", frequence: "Fréquences", tendance: "Tendances", hybride: "Hybride", anti_partage: "Anti-partage", retard: "Retards",
+  aleatoire: "Hasard", couverture: "Couverture", frequence: "Fréquences", tendance: "Tendances", retard: "Retards",
 };
+
+function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
+  const pr = useAsync<Probabilities>(() => api.probabilities(game as "lotto"), [game]);
+  const d = pr.data;
+  return (
+    <section aria-labelledby="proba-title">
+      <SectionTitle id="proba-title" title="Probabilités exactes"
+        subtitle="Pour une grille, quelle qu'elle soit. Montants : médiane des gains belges réellement payés par rang." />
+      {pr.error && <ErrorState message={pr.error} onRetry={pr.reload} />}
+      {!d ? <Skeleton className="h-64" /> : (
+        <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+          <Card className="min-w-0 p-4 sm:p-5">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[340px] text-sm tabular">
+                <caption className="sr-only">Probabilité et gain médian par rang</caption>
+                <thead className="text-left text-xs text-muted">
+                  <tr><th className="py-2 pr-3 font-medium">Rang</th><th className="pr-3 text-right font-medium">1 chance sur</th>
+                    <th className="pr-3 text-right font-medium">Probabilité</th><th className="text-right font-medium">Gain médian</th></tr>
+                </thead>
+                <tbody>
+                  {d.tiers.map((t, i) => (
+                    <tr key={t.tier} className="border-t border-border">
+                      <td className="py-1.5 pr-3 font-medium">{t.tier}</td>
+                      <td className="pr-3 text-right">{fmtInt(Math.round(t.one_in))}</td>
+                      <td className="pr-3 text-right text-muted">{t.probability < 1e-4 ? t.probability.toExponential(2).replace(".", ",") : fmtPct(t.probability * 100, 2)}</td>
+                      <td className="text-right">{t.median_amount_eur == null ? "—" : i === 0 ? "variable" : `${fmtNum(t.median_amount_eur, t.median_amount_eur < 100 ? 2 : 0)} €`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+          <Card className="flex flex-col gap-3 p-4 text-sm sm:p-5">
+            <div><div className="label">Gagner un lot (n'importe quel rang)</div>
+              <div className="text-2xl font-semibold tabular">1 sur {fmtNum(1 / d.p_any_prize, 1)}</div></div>
+            <div><div className="label">Retour moyen hors jackpot</div>
+              <div className="text-2xl font-semibold tabular">{fmtNum(d.expected_value.ev_excl_jackpot_eur, 2)} € <span className="text-sm font-normal text-muted">pour {fmtNum(d.expected_value.price_eur, 2)} € misés ({fmtPct(d.expected_value.return_excl_jackpot_pct, 0)})</span></div></div>
+            <div><div className="label">Jackpot à partir duquel une grille est rentable en moyenne</div>
+              <div className="text-2xl font-semibold tabular">≈ {fmtNum(d.expected_value.break_even_jackpot_eur / 1e6, 1)} M€</div>
+              <div className="text-xs text-muted">s'il n'est pas partagé ; avec le partage, il faut davantage.</div></div>
+            <p className="mt-auto text-xs leading-relaxed text-muted">
+              {info ? `Jackpot : 1 chance sur ${fmtInt(info.n_combinations)}. ` : ""}Les tirages sont indépendants : ces probabilités sont les mêmes
+              à chaque tirage, pour toutes les grilles, quel que soit l'historique. Gains médians sur les {d.prize_window_draws} derniers tirages.
+            </p>
+          </Card>
+        </div>
+      )}
+    </section>
+  );
+}
 
 function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
   const c = useChartColors();
@@ -141,7 +184,7 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
           <Card className="p-4 sm:p-5">
             <h3 className="text-sm font-semibold">Comparaison détaillée</h3>
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[860px] text-sm tabular">
+              <table className="w-full min-w-[940px] text-sm tabular">
                 <caption className="sr-only">Résultats du backtest par stratégie</caption>
                 <thead className="text-left text-xs text-muted">
                   <tr>
@@ -150,6 +193,7 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
                     <th className="pr-3 font-medium" title="p-value (inférence par tirage, robuste à la corrélation des grilles)">p</th>
                     <th className="pr-3 font-medium" title="Test apparié contre la stratégie aléatoire">p vs hasard</th>
                     <th className="pr-3 font-medium">≥ 3 bons</th>
+                    <th className="pr-3 font-medium" title="Part des tirages où au moins une des grilles a gagné un lot">Tirages gagnants</th>
                     <th className="pr-3 font-medium" title="Gains réels (montants officiels par rang) / mises">Retour réel</th>
                     <th className="pr-3 font-medium">Anti-partage</th>
                     <th className="pr-3 font-medium" title="Part moyenne du jackpot conservée en cas de gain (modèle)">Part jackpot</th>
@@ -166,6 +210,7 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
                       <td className={cx("pr-3", r.significant && "font-semibold text-warn")}>{fmtP(r.p_value)}</td>
                       <td className="pr-3">{r.p_value_vs_random != null ? fmtP(r.p_value_vs_random) : "—"}</td>
                       <td className="pr-3">{fmtNum(r.at_least_3_pct, 2)} %</td>
+                      <td className="pr-3">{r.draws_with_prize_pct != null ? fmtPct(r.draws_with_prize_pct, 1) : "—"}</td>
                       <td className="pr-3">{fmtPct(r.return_pct, 0)}</td>
                       <td className="pr-3">{Math.round(r.mean_anti_score)}/100</td>
                       <td className="pr-3">{fmtPct(r.mean_expected_jackpot_share * 100, 1)}</td>
@@ -298,7 +343,7 @@ function ScoreMyGrid({ game, info }: { game: string; info?: GameInfo }) {
   return (
     <Card className="p-4 sm:p-5">
       <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent" aria-hidden /><h3 className="text-sm font-semibold">Analyser ma propre grille</h3></div>
-      <p className="mt-1 text-xs text-muted">Choisissez {k} numéros{ke ? ` et ${ke} étoiles` : ""} pour obtenir les deux scores.</p>
+      <p className="mt-1 text-xs text-muted">Choisissez {k} numéros{ke ? ` et ${ke} étoiles` : ""} pour estimer à quel point elle est jouée.</p>
       <div className="mt-3 grid grid-cols-9 gap-1.5 sm:grid-cols-[repeat(15,minmax(0,1fr))]" role="group" aria-label="Grille de sélection">
         {Array.from({ length: info.main.high }, (_, i) => i + 1).map((n) => (
           <button key={n} onClick={() => toggle(sel, setSel, n, k)} aria-pressed={sel.includes(n)}
@@ -323,10 +368,9 @@ function ScoreMyGrid({ game, info }: { game: string; info?: GameInfo }) {
       {err && <div className="mt-3"><ErrorState message={err} /></div>}
       {res && (
         <div className="mt-4 grid animate-fade gap-4 rounded-xl bg-surface-2 p-4 sm:grid-cols-[1fr_1.2fr]">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
-            <ScoreBar label="Statistique" value={res.stat_score} />
-            <ScoreBar label="Anti-partage (estim.)" value={res.anti_score} tone="good" />
-            <ScoreBar label="Combiné" value={res.global_score} tone="neutral" />
+          <div className="space-y-2">
+            <ScoreBar label="Anti-partage (estimation)" value={res.anti_score} tone="good" />
+            <p className="text-xs text-muted">Sa probabilité de gain est la même que celle de n'importe quelle grille.</p>
           </div>
           <ul className="space-y-1 text-sm">{res.details.reasons.map((r) => <li key={r}>• {r}</li>)}</ul>
         </div>
@@ -345,6 +389,7 @@ export default function Algorithms() {
           Comment les grilles sont construites, ce que chaque méthode peut — et ne peut pas — apporter, et leur performance mesurée sur des tirages réels jamais vus par le moteur.
         </p>
       </div>
+      <ProbabilitySection game={game} info={info} />
       <BacktestSection game={game} info={info} />
       <section aria-labelledby="methods-title">
         <SectionTitle id="methods-title" title="Méthodes étudiées" subtitle="Intérêt, limites et rôle de chaque approche dans la génération." />

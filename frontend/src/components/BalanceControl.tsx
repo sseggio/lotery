@@ -2,12 +2,14 @@ import { useApp } from "../lib/app-context";
 import { cx } from "./ui";
 
 const PRESETS = [
-  { value: 1, label: "Statistiques" },
-  { value: 0.5, label: "Équilibre" },
+  { value: 1, label: "Hasard pur" },
+  { value: 0.5, label: "Équilibré" },
   { value: 0, label: "Anti-partage" },
 ];
 
-/** Weight between historical statistics (1) and anti-sharing (0). */
+/** Share of the most played combinations excluded (same formula as the backend generator). */
+export const excludedPct = (balance: number) => Math.round(30 * Math.pow(1 - balance, 1.585));
+
 export function BalanceControl() {
   const { balance, setBalance } = useApp();
   return (
@@ -23,12 +25,13 @@ export function BalanceControl() {
         ))}
       </div>
       <label className="flex items-center gap-3 text-xs text-muted">
-        <span className="whitespace-nowrap tabular">Anti-partage {100 - Math.round(balance * 100)} %</span>
+        <span className="whitespace-nowrap">Filtre fort</span>
         <input type="range" min={0} max={100} step={5} value={Math.round(balance * 100)}
           onChange={(e) => setBalance(Number(e.target.value) / 100)}
           className="h-2 w-full cursor-pointer accent-[rgb(var(--accent))]"
-          aria-label="Poids des statistiques historiques (en %)" />
-        <span className="whitespace-nowrap tabular">{Math.round(balance * 100)} % Statistiques</span>
+          aria-label="Niveau de hasard pur (en %)"
+          aria-valuetext={`${excludedPct(balance)} % des combinaisons les plus jouées exclues`} />
+        <span className="whitespace-nowrap tabular">{excludedPct(balance)} % exclues</span>
       </label>
     </div>
   );

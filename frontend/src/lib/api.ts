@@ -34,7 +34,7 @@ export interface Summary {
 }
 
 export interface GridDetails {
-  strategy_label: string; strategy_description: string; alpha: number;
+  strategy_label: string; strategy_description: string; alpha: number; excluded_pct?: number | null;
   scores: Record<string, number>;
   numbers: { number: number; count: number; freq_rank: number; recent_rank: number; gap: number; popularity: number | null }[];
   structure: { sum: number; odd: number; even: number; low: number; high: number; decades: Record<string, number>; max_run: number; le31: number };
@@ -47,7 +47,20 @@ export interface Grid {
 }
 export interface Generation {
   id: number; game: GameKey; created_at: string; balance: number; last_draw_id: number; last_draw_date: string | null;
-  n_draws_used: number; grids: Grid[];
+  n_draws_used: number; grids: Grid[]; excluded_pct?: number; analysis?: BatchAnalysis | null;
+}
+export interface BatchAnalysis {
+  n_grids: number; n_simulations: number; distinct_numbers: number; max_shared_numbers: number;
+  p_prize_one_grid: number; expected_prizes: number; p_at_least_one_prize: number; p_at_least_one_prize_independent: number;
+  p_at_least_one_big: number; p_at_least_one_big_independent: number; big_prize_label: string;
+  std_prizes: number; std_prizes_independent: number; distribution_winning_grids: number[];
+  jackpot_probability_any: number; cost_eur: number;
+  ev_excl_jackpot_eur?: number; return_excl_jackpot_pct?: number; break_even_jackpot_eur?: number;
+}
+export interface Probabilities {
+  tiers: { tier: string; probability: number; one_in: number; median_amount_eur: number | null }[];
+  p_any_prize: number; prize_window_draws: number;
+  expected_value: { price_eur: number; ev_excl_jackpot_eur: number; return_excl_jackpot_pct: number; break_even_jackpot_eur: number; jackpot_probability: number };
 }
 
 export interface Tuple { numbers: number[]; count: number; expected: number; expected_max_by_chance: number }
@@ -72,7 +85,7 @@ export interface BacktestRow {
   strategy: string; label: string; mean_hits: number; ci95: [number, number]; delta_vs_theory_pct: number; z: number;
   p_value: number; p_value_vs_random: number | null; significant: boolean; significant_bonferroni: boolean;
   mean_extra_hits: number | null; distribution: { hits: number; count: number; pct: number; theoretical_pct: number }[];
-  at_least_3_pct: number; tiers: Record<string, number>; won_eur: number; cost_eur: number; return_pct: number;
+  at_least_3_pct: number; draws_with_prize_pct?: number; tiers: Record<string, number>; won_eur: number; cost_eur: number; return_pct: number;
   mean_anti_score: number; mean_expected_jackpot_share: number; cumulative_mean: number[];
 }
 export interface Backtest {
@@ -132,6 +145,7 @@ export const api = {
   favorites: (g: GameKey) => request<Grid[]>(`/api/${g}/favorites`),
   backtest: (g: GameKey, n: number, perDraw: number, balance: number) =>
     request<Backtest>(`/api/${g}/backtest?n_draws=${n}&grids_per_draw=${perDraw}&balance=${balance}`),
+  probabilities: (g: GameKey) => request<Probabilities>(`/api/${g}/probabilities`),
   popularity: (g: GameKey) => request<PopularityInfo>(`/api/${g}/popularity`),
   score: (g: GameKey, numbers: number[], extras: number[] | null, balance: number) =>
     request<Omit<Grid, "id" | "slot" | "favorite" | "created_at">>(`/api/${g}/score`, {
