@@ -238,6 +238,10 @@ class Database:
 
     def insert_grid(self, generation_id: int, slot: int, g: dict[str, Any]) -> int:
         with self.tx() as c:
+            # Replaced grids are kept only when they are favourites (bounded table growth).
+            c.execute(
+                "DELETE FROM grids WHERE generation_id=? AND slot=? AND favorite=0", (generation_id, slot)
+            )
             c.execute(
                 "UPDATE grids SET active=0 WHERE generation_id=? AND slot=?", (generation_id, slot)
             )

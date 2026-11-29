@@ -13,7 +13,7 @@ export function SectionTitle({ title, subtitle, action, id }: { title: string; s
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h2 id={id} className="text-lg font-semibold tracking-tight">{title}</h2>
+        <h2 id={id} className="text-xl font-semibold tracking-tight">{title}</h2>
         {subtitle && <p className="mt-0.5 text-sm text-muted">{subtitle}</p>}
       </div>
       {action}
@@ -26,9 +26,10 @@ export function Ball({ n, kind = "main", size = "md", delay = 0, highlight = fal
 }) {
   const dims = { sm: "h-8 w-8 text-[13px]", md: "h-10 w-10 text-[15px] sm:h-11 sm:w-11", lg: "h-11 w-11 text-base sm:h-14 sm:w-14 sm:text-xl" }[size];
   const style = {
-    main: "bg-gradient-to-b from-surface to-surface-2 text-fg ring-1 ring-inset ring-border shadow-[inset_0_-2px_0_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.08)]",
-    star: "bg-star/15 text-fg ring-1 ring-inset ring-star/50",
-    bonus: "bg-transparent text-muted ring-2 ring-dashed ring-border border-2 border-dashed border-border",
+    // Glossy sphere: highlight top-left, soft shade bottom-right.
+    main: "ball-main text-[#14112b] ring-1 ring-inset ring-black/5",
+    star: "ball-star text-[#3a2400] ring-1 ring-inset ring-black/10",
+    bonus: "bg-transparent text-muted border-2 border-dashed border-border",
   }[kind];
   return (
     <span
@@ -37,7 +38,7 @@ export function Ball({ n, kind = "main", size = "md", delay = 0, highlight = fal
       style={{ animationDelay: `${delay}ms` }}
     >
       {n}
-      {kind === "star" && <Star className="absolute -right-0.5 -top-0.5 h-3 w-3 fill-star text-star" aria-hidden />}
+      {kind === "star" && <Star className="absolute -right-1 -top-1 h-3.5 w-3.5 fill-star text-star drop-shadow" aria-hidden />}
     </span>
   );
 }
@@ -48,7 +49,7 @@ export function Balls({ numbers, extras, bonus, size = "md", label }: {
   const aria = `${label ? label + " : " : ""}${numbers.join(", ")}${extras?.length ? " ; étoiles " + extras.join(", ") : ""}${bonus ? " ; bonus " + bonus : ""}`;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2" role="group" aria-label={aria}>
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         {numbers.map((n, i) => <Ball key={`m${n}`} n={n} size={size} delay={i * 35} />)}
       </div>
       {extras && extras.length > 0 && (
@@ -92,7 +93,7 @@ export function Kpi({ label, value, sub, icon }: { label: string; value: ReactNo
         <span className="label">{label}</span>
         {icon && <span className="text-muted" aria-hidden>{icon}</span>}
       </div>
-      <div className="mt-2 text-2xl font-semibold tracking-tight tabular">{value}</div>
+      <div className="mt-2 text-3xl font-semibold tracking-tight tabular">{value}</div>
       {sub && <div className="mt-1 text-xs text-muted">{sub}</div>}
     </Card>
   );
@@ -126,7 +127,7 @@ export function Segmented<T extends string>({ options, value, onChange, label, s
   options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; label: string; size?: "sm" | "md";
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full overflow-x-auto rounded-xl border border-border bg-surface-2 p-1">
+    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full overflow-x-auto rounded-full border border-border bg-surface-2/80 p-1">
       {options.map((o) => (
         <button
           key={o.value}
@@ -134,8 +135,8 @@ export function Segmented<T extends string>({ options, value, onChange, label, s
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "whitespace-nowrap rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-            size === "sm" ? "min-h-[36px] px-3 text-xs" : "min-h-[40px] px-3.5 text-sm",
+            "whitespace-nowrap rounded-full font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+            size === "sm" ? "min-h-[44px] px-3 text-xs" : "min-h-[40px] px-3.5 text-sm",
             value === o.value ? "bg-surface text-fg shadow-sm" : "text-muted hover:text-fg",
           )}
         >

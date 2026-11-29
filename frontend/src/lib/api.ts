@@ -5,7 +5,7 @@ export type GameKey = "lotto" | "euromillions";
 export interface Pool { name: string; low: number; high: number; picks: number }
 export interface GameInfo {
   key: GameKey; label: string; main: Pool; extra: Pool | null; has_bonus: boolean;
-  price_eur: number; tiers: string[]; n_combinations: number; jackpot_probability: number;
+  price_eur: number; tiers: string[]; n_combinations: number; jackpot_probability: number; max_grids: number;
 }
 export interface StrategyInfo { key: string; label: string; description: string; slot: number | null }
 
@@ -34,7 +34,7 @@ export interface Summary {
 }
 
 export interface GridDetails {
-  strategy_label: string; strategy_description: string; alpha: number;
+  strategy_label: string; strategy_description: string; alpha: number; excluded_pct?: number | null;
   scores: Record<string, number>;
   numbers: { number: number; count: number; freq_rank: number; recent_rank: number; gap: number; popularity: number | null }[];
   structure: { sum: number; odd: number; even: number; low: number; high: number; decades: Record<string, number>; max_run: number; le31: number };
@@ -47,7 +47,21 @@ export interface Grid {
 }
 export interface Generation {
   id: number; game: GameKey; created_at: string; balance: number; last_draw_id: number; last_draw_date: string | null;
-  n_draws_used: number; grids: Grid[];
+  n_draws_used: number; grids: Grid[]; analysis?: BatchAnalysis | null;
+}
+export interface BatchAnalysis {
+  n_grids: number; method: "exact" | "simulation"; n_simulations: number; p_at_least_one_prize_optimal: number | null; distinct_numbers: number; max_shared_numbers: number;
+  p_prize_one_grid: number; expected_prizes: number; p_at_least_one_prize: number; p_at_least_one_prize_independent: number;
+  p_at_least_one_big: number; p_at_least_one_big_independent: number; big_prize_label: string;
+  std_prizes: number; std_prizes_independent: number; distribution_winning_grids: number[];
+  jackpot_probability_any: number; cost_eur: number;
+  ev_excl_jackpot_eur?: number; return_excl_jackpot_pct?: number; break_even_jackpot_eur?: number; break_even_reachable?: boolean;
+}
+export interface Probabilities {
+  tiers: { tier: string; probability: number; one_in: number; mean_amount_eur: number | null }[];
+  p_any_prize: number; prize_window_draws: number; max_grids: number;
+  coverage_curve: { n_grids: number; cost_eur: number; p_at_least_one_prize: number; p_at_least_one_prize_independent: number; p_at_least_one_big: number }[];
+  expected_value: { price_eur: number; ev_excl_jackpot_eur: number; return_excl_jackpot_pct: number; break_even_jackpot_eur: number; jackpot_cap_eur: number | null; break_even_reachable: boolean; jackpot_probability: number };
 }
 
 export interface Tuple { numbers: number[]; count: number; expected: number; expected_max_by_chance: number }
@@ -72,11 +86,11 @@ export interface BacktestRow {
   strategy: string; label: string; mean_hits: number; ci95: [number, number]; delta_vs_theory_pct: number; z: number;
   p_value: number; p_value_vs_random: number | null; significant: boolean; significant_bonferroni: boolean;
   mean_extra_hits: number | null; distribution: { hits: number; count: number; pct: number; theoretical_pct: number }[];
-  at_least_3_pct: number; tiers: Record<string, number>; won_eur: number; cost_eur: number; return_pct: number;
+  at_least_3_pct: number; draws_with_prize_pct?: number; tiers: Record<string, number>; won_eur: number; cost_eur: number; return_pct: number;
   mean_anti_score: number; mean_expected_jackpot_share: number; cumulative_mean: number[];
 }
 export interface Backtest {
-  game: GameKey; n_test_draws: number; grids_per_draw: number; n_grids_per_strategy: number; balance: number;
+  game: GameKey; n_test_draws: number; grids_per_draw: number; n_grids_per_strategy: number;
   first_test_date: string; last_test_date: string; test_dates: string[]; theoretical_mean_hits: number;
   theoretical_distribution: number[]; results: BacktestRow[]; duration_s: number; method: string; computed_at: string;
 }
@@ -123,18 +137,19 @@ export const api = {
   sync: (g: GameKey) => request<{ status: string; new_draws: number; message: string; sync: SyncInfo }>(`/api/${g}/sync`, { method: "POST" }),
   latest: (g: GameKey) => request<Generation | null>(`/api/${g}/generations/latest`),
   generations: (g: GameKey, limit = 20, offset = 0) => request<Generation[]>(`/api/${g}/generations?limit=${limit}&offset=${offset}`),
-  generate: (g: GameKey, balance: number) =>
-    request<Generation>(`/api/${g}/generate`, { method: "POST", body: JSON.stringify({ balance }) }),
-  regenerate: (g: GameKey, generationId: number, slot: number, balance: number) =>
-    request<Generation>(`/api/${g}/generate`, { method: "POST", body: JSON.stringify({ balance, generation_id: generationId, slot }) }),
+  generate: (g: GameKey, nGrids: number) =>
+    request<Generation>(`/api/${g}/generate`, { method: "POST", body: JSON.stringify({ n_grids: nGrids }) }),
+  regenerate: (g: GameKey, generationId: number, slot: number) =>
+    request<Generation>(`/api/${g}/generate`, { method: "POST", body: JSON.stringify({ generation_id: generationId, slot }) }),
   favorite: (id: number, favorite: boolean) =>
     request<{ id: number; favorite: boolean }>(`/api/grids/${id}/favorite`, { method: "POST", body: JSON.stringify({ favorite }) }),
   favorites: (g: GameKey) => request<Grid[]>(`/api/${g}/favorites`),
-  backtest: (g: GameKey, n: number, perDraw: number, balance: number) =>
-    request<Backtest>(`/api/${g}/backtest?n_draws=${n}&grids_per_draw=${perDraw}&balance=${balance}`),
+  backtest: (g: GameKey, n: number, perDraw: number) =>
+    request<Backtest>(`/api/${g}/backtest?n_draws=${n}&grids_per_draw=${perDraw}`),
+  probabilities: (g: GameKey) => request<Probabilities>(`/api/${g}/probabilities`),
   popularity: (g: GameKey) => request<PopularityInfo>(`/api/${g}/popularity`),
-  score: (g: GameKey, numbers: number[], extras: number[] | null, balance: number) =>
-    request<Omit<Grid, "id" | "slot" | "favorite" | "created_at">>(`/api/${g}/score`, {
-      method: "POST", body: JSON.stringify({ numbers, extras, balance }),
+  analyse: (g: GameKey, grids: { numbers: number[]; extras: number[] | null }[]) =>
+    request<{ analysis: BatchAnalysis; grids: Omit<Grid, "id" | "slot" | "favorite" | "created_at">[] }>(`/api/${g}/analyse`, {
+      method: "POST", body: JSON.stringify({ grids }),
     }),
 };

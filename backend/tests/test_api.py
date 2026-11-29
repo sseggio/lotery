@@ -36,10 +36,10 @@ def test_summary_and_stats(client):
 
 
 def test_generate_regenerate_favorite(client):
-    gen = client.post("/api/lotto/generate", json={"balance": 0.3}).json()
+    gen = client.post("/api/lotto/generate", json={}).json()
     assert len(gen["grids"]) == 4
     first = {g["slot"]: g for g in gen["grids"]}
-    r = client.post("/api/lotto/generate", json={"balance": 0.3, "generation_id": gen["id"], "slot": 3}).json()
+    r = client.post("/api/lotto/generate", json={"generation_id": gen["id"], "slot": 3}).json()
     after = {g["slot"]: g for g in r["grids"]}
     assert len(after) == 4
     assert after[1]["id"] == first[1]["id"] and after[3]["id"] != first[3]["id"]
@@ -52,9 +52,29 @@ def test_generate_regenerate_favorite(client):
     assert client.get("/api/lotto/generations/latest").json()["id"] == gen["id"]
 
 
+def test_generation_analysis_and_probabilities(client):
+    gen = client.post("/api/lotto/generate", json={}).json()
+    a = gen["analysis"]
+    assert a["distinct_numbers"] == 24 and a["max_shared_numbers"] == 0 and a["method"] == "exact"
+    assert a["p_at_least_one_prize"] == a["p_at_least_one_prize_optimal"] > a["p_at_least_one_prize_independent"]
+    seven = client.post("/api/lotto/generate", json={"n_grids": 7}).json()
+    assert len(seven["grids"]) == 7 and seven["analysis"]["p_at_least_one_prize"] > 0.6
+    assert client.post("/api/lotto/generate", json={"n_grids": 8}).status_code == 422
+    assert client.post("/api/euromillions/generate", json={"n_grids": 11}).status_code == 422
+    pr = client.get("/api/lotto/probabilities").json()
+    assert [t["tier"] for t in pr["tiers"]][0] == "6"
+    assert pr["tiers"][0]["one_in"] == 8145060
+    assert 0 < pr["expected_value"]["return_excl_jackpot_pct"] < 100
+
+
+def test_cross_site_post_rejected(client):
+    assert client.post("/api/lotto/generate", json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/lotto/generate", json={}, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+
+
 def test_generate_validation(client):
-    assert client.post("/api/lotto/generate", json={"balance": 2}).status_code == 422
-    assert client.post("/api/lotto/generate", json={"slot": 9, "generation_id": 1}).status_code == 422
+    assert client.post("/api/lotto/generate", json={"n_grids": 0}).status_code == 422
+    assert client.post("/api/lotto/generate", json={"slot": 11, "generation_id": 1}).status_code == 422
     assert client.post("/api/lotto/generate", json={"slot": 1}).status_code == 422
     assert client.post("/api/lotto/generate", json={"slot": 1, "generation_id": 999}).status_code == 404
     assert client.post("/api/grids/999/favorite", json={"favorite": True}).status_code == 404
@@ -63,6 +83,13 @@ def test_generate_validation(client):
 def test_score_user_grid(client):
     r = client.post("/api/lotto/score", json={"numbers": [1, 2, 3, 4, 5, 6]})
     assert r.status_code == 200 and r.json()["anti_score"] < 5
+    many = client.post("/api/lotto/analyse", json={"grids": [{"numbers": [1, 2, 3, 4, 5, 6]}, {"numbers": [1, 2, 3, 7, 8, 9]}]})
+    assert many.status_code == 200
+    a = many.json()["analysis"]
+    assert a["method"] == "simulation" and a["max_shared_numbers"] == 3
+    assert a["p_at_least_one_prize"] < a["p_at_least_one_prize_optimal"]
+    assert client.post("/api/lotto/analyse", json={"grids": []}).status_code == 422
+    assert client.post("/api/lotto/analyse", json={"grids": [{"numbers": [1, 2, 3, 4, 5, 6]}] * 11}).status_code == 422
     assert client.post("/api/lotto/score", json={"numbers": [1, 2, 3, 4, 5, 5]}).status_code == 422
     assert client.post("/api/lotto/score", json={"numbers": [1, 2, 3, 4, 5, 46]}).status_code == 422
     assert client.post("/api/euromillions/score", json={"numbers": [1, 2, 3, 4, 5]}).status_code == 422
@@ -76,7 +103,7 @@ def test_backtest_bounds(client):
     assert client.get("/api/lotto/backtest?n_draws=73&grids_per_draw=5").status_code == 422  # not whitelisted
     r = client.get("/api/lotto/backtest?n_draws=50&grids_per_draw=5")
     assert r.status_code == 200
-    assert {x["strategy"] for x in r.json()["results"]} >= {"aleatoire", "anti_partage"}
+    assert {x["strategy"] for x in r.json()["results"]} >= {"aleatoire", "couverture"}
 
 
 def test_popularity_endpoint(client):
@@ -122,6 +149,6 @@ def test_history_is_pruned(db, lotto):
 
     load_into(db, lotto, synthetic_draws(lotto, 120, seed=3))
     for _ in range(4):
-        services.new_generation(db, lotto, 0.5)
+        services.new_generation(db, lotto)
     db.prune_generations(lotto.key, 2)
     assert len(db.generations(lotto.key, 50)) == 2

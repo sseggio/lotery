@@ -52,7 +52,7 @@ def theoretical(h: History) -> dict[str, Any]:
     return out
 
 
-def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balance: float = 0.5,
+def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10,
                  seed: int = 2024, refit_every: int = 10, min_history: int = 150,
                  strategies: tuple[str, ...] = BACKTEST_STRATEGIES) -> dict[str, Any]:
     g = h.game
@@ -67,7 +67,7 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
     first = len(h) - n_test
 
     acc = {s: {"hits": [], "extra_hits": [], "won": 0, "tiers": {}, "anti": [], "share": [],
-               "timeline": []} for s in strategies}
+               "timeline": [], "draw_won": []} for s in strategies}
     model = None
     for step, t in enumerate(range(first, len(h))):
         past = h.before(t)
@@ -85,7 +85,8 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
             strat = STRATEGIES[s]
             a = acc[s]
             step_hits = []
-            for res in eng.pick_many(rng, strat, balance, grids_per_draw, m=1500):
+            step_won = False
+            for res in eng.pick_many(rng, strat, grids_per_draw):
                 nums = res["numbers"]
                 hits = len(actual & set(nums))
                 xh = len(actual_extra & set(res["extras"] or [])) if g.extra else int(bonus in nums)
@@ -95,11 +96,13 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
                     a["extra_hits"].append(xh)
                 tier = g.tier_name(hits, xh)
                 if tier:
+                    step_won = True
                     a["tiers"][tier] = a["tiers"].get(tier, 0) + 1
                     a["won"] += tiers_real.get(tier, (0, 0, None))[1]
                 a["anti"].append(res["anti_score"])
                 a["share"].append(res["expected_share"])
             a["timeline"].append(float(np.mean(step_hits)))
+            a["draw_won"].append(step_won)
 
     mu, sd = th["mean_main"], th["sd_main"]
     n_grids = n_test * grids_per_draw
@@ -139,6 +142,8 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
             "distribution": [{"hits": i, "count": int(dist[i]), "pct": round(dist[i] / len(hits) * 100, 2),
                               "theoretical_pct": round(th["dist_main"][i] * 100, 2)} for i in range(k + 1)],
             "at_least_3_pct": round(float((hits >= 3).mean() * 100), 2),
+            # Share of test draws where at least one of the G grids won a prize (coverage).
+            "draws_with_prize_pct": round(float(np.mean(a["draw_won"]) * 100), 1),
             "tiers": a["tiers"],
             "won_eur": round(a["won"] / 100, 2),
             "cost_eur": round(cost / 100, 2),
@@ -157,7 +162,6 @@ def run_backtest(h: History, n_test: int = 100, grids_per_draw: int = 10, balanc
         "n_test_draws": n_test,
         "grids_per_draw": grids_per_draw,
         "n_grids_per_strategy": n_grids,
-        "balance": balance,
         "first_test_date": h.dates[first],
         "last_test_date": h.dates[-1],
         "test_dates": list(h.dates[first:]),

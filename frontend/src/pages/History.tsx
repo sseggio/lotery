@@ -76,9 +76,6 @@ export default function History() {
                         <div className="mt-1.5"><Balls numbers={g.numbers} extras={g.extras} size="sm" /></div>
                       </div>
                       <div className="flex items-center gap-4 text-xs tabular text-muted">
-                        <span>Stat <strong className="text-fg">{Math.round(g.stat_score)}</strong></span>
-                        <span>Anti <strong className="text-fg">{Math.round(g.anti_score)}</strong></span>
-                        <span>Global <strong className="text-fg">{Math.round(g.global_score)}</strong></span>
                         <button className="icon-btn" onClick={() => toggle(g, !g.favorite)} aria-pressed={g.favorite}
                           aria-label={g.favorite ? "Retirer des favoris" : "Ajouter aux favoris"}>
                           <Star className={g.favorite ? "h-4 w-4 fill-star text-star" : "h-4 w-4"} aria-hidden />

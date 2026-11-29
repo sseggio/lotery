@@ -8,10 +8,13 @@ each method is (or isn't) worth.
   Loterie Nationale's statistics file. Nothing is invented.
 - 📊 **Statistics engine**: frequencies (year / 30 / 60 / 90 draws), gaps, moving averages,
   pairs and triplets, distributions. Each one is compared with its theoretical value under chance.
-- 🎯 **4 grids**: historical frequencies, recent trends, hybrid, anti-sharing. Each grid has a
-  **statistical** score, an **anti-sharing** score and an adjustable overall score.
-- 🛡️ **Anti-sharing model** calibrated on the real number of Belgian winners per rank
-  (out-of-sample R² of 0.76 for Lotto).
+- 🎯 **1 to 7 grids** (Lotto; 1 to 10 for EuroMillions) drawn uniformly at random with **no number in common**:
+  the best possible chance of at least one prize for the money spent (Lotto, 4 grids: 36.1% vs 32.5% at random).
+- 🔍 **Analyse my grids**: exact chances of your usual grids, compared with the best possible series.
+- 🎲 **Exact probabilities**: per rank, per series (P(at least one prize) vs random grids), expected return and
+  break-even jackpot, computed from the real amounts paid.
+- 🛡️ **Popularity model** (estimate of how much each combination is played, from real Belgian winners) kept for
+  analysis only: it no longer influences the generated grids.
 - 🧪 **Walk-forward backtest** with no data leakage, compared against a random strategy.
 - ⭐ History of generated grids, favourites, "analyse my grid".
 
@@ -105,12 +108,12 @@ backend/app/
   games.py           official rules (Lotto, EuroMillions), exact probabilities per rank
   ingest/            official API, xlsx cross-check, incremental sync
   db.py              SQLite (draws, ranks, sync log, generations, favourites)
-  engine/            statistics, strategies, popularity model, generator, backtest
+  engine/            statistics, probabilities, popularity model, generator, backtest
   services.py        use cases + engine cache
   main.py            FastAPI API, security, scheduler, frontend serving
 frontend/src/        React + TypeScript + Tailwind + Recharts
 docs/CADRAGE.md      scoping and methodology
-.claude/agents/      review agents: security-auditor, ui-challenger
+.claude/agents/      review agents: security-auditor, ui-challenger, probabilist (checks the maths)
 ```
 
 ## Configuration (`.env`)

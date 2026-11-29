@@ -102,7 +102,7 @@ Each statistic is shown **next to its theoretical value under perfect randomness
 | Probabilistic models | hypergeometric law, χ² uniformity test, exact probabilities per rank | gives the **exact** reference (0.8 correct numbers per grid at Lotto) | confirms that every combination is equal | reference for every comparison |
 | Monte-Carlo simulation | 4,000 candidates per grid (Gumbel top-k sampling with no duplicates), 20,000 random grids as the reference for percentiles | explores the space while respecting the constraints | optimises scores, not the probability | generation engine |
 | Correlations between numbers | standardised co-occurrence matrix | detects associations | noise dominates | combined indicator |
-| **Popularity model** | see § 4.1 | the only dimension that can change the expected value | indirect estimate | anti-sharing score |
+| **Popularity model** | see § 4.1 | the only dimension that can change the expected value | indirect estimate | analysis only (no longer used by the generator) |
 
 ### 4.1 Popularity model (objective B)
 
@@ -145,27 +145,71 @@ using the ratio of all-country winners to Belgian winners on the low ranks.
 - The patterns are weighted by literature priors, not by Belgian data.
 - **The probability of winning is unchanged.** Only the expected amount *if you win* changes.
 
-### 4.2 Generating the 4 grids
+### 4.2 Generating the 4 grids (rewritten in November 2026)
 
-| Grid | Strategy | Statistical weight α (balanced setting) |
+**Why the first version was wrong.** It *maximised* history-based percentiles (frequency, trend)
+and then drew among the top 1% of candidates. Those indicators only change once per draw, so the
+same numbers came back again and again. On real data (150 series), number 4 was in **76%** of the
+"frequency" grids (13% expected), and numbers 7 and 33 never appeared. The most frequent number came
+out 2.7× more often than chance. Worse, what it maximised has no predictive value (see 4.3).
+
+**What the generator does now** (`backend/app/engine/generator.py`, November 2026):
+
+The goal is the **best possible chances** for the money spent. The anti-sharing filter was dropped (it only
+changed the expected *share* of a prize, by 1–2%, and slightly biased the numbers).
+
+1. **Uniform randomness.** A random permutation of the numbers (and of the stars), from a numpy generator
+   seeded with `secrets.randbits(63)`, is cut into the grids of the series. No number is favoured because of
+   its past, and every grid position follows the same law.
+2. **Coverage.** The grids of a series never share a number. This maximises P(at least one prize) for a given
+   number of grids, and **every disjoint series has exactly the same chances**: there is nothing else to optimise.
+3. **Number of grids.** The user picks 1 to 7 grids (Lotto, 42 of 45 numbers) or 1 to 10 (EuroMillions, all 50
+   numbers). For EuroMillions only the star **pairs** must be distinct: with disjoint numbers, every set of distinct
+   pairs has exactly the same chances (exact enumeration of the 66 star draws), so the 12 stars are not a limit.
+   The chances are computed exactly (multivariate hypergeometric law, `exact_disjoint`):
+
+| Grids | Lotto: ≥ 1 prize (disjoint / random) | EuroMillions: ≥ 1 prize (disjoint / random) |
 |---|---|---|
-| 1 | Historical frequencies | 0.9 |
-| 2 | Recent trends | 0.9 |
-| 3 | Hybrid (frequency + trend + pairs) **+ anti-sharing** | 0.5 |
-| 4 | Anti-sharing first | 0.1 |
+| 1 | 9.37% / 9.37% | 7.71% / 7.71% |
+| 2 | 18.51% / 17.87% | 15.16% / 14.82% |
+| 4 | **36.06%** / 32.55% | **29.29%** / 27.45% |
+| 6 | 52.66% / 44.60% | 42.42% / 38.20% |
+| 7 | 60.60% / 49.79% | 48.60% / 42.96% |
+| 10 | — | 65.65% / 55.16% |
 
-Each grid is generated in four steps:
+An independent check by the `probabilist` agent found no partially overlapping series that beats a disjoint one
+(exact local search around disjoint series, 300 random overlapping configurations per case): for a given number of
+grids, disjoint grids give the best chance of at least one prize.
 
-1. Draw Monte-Carlo candidates.
-2. Compute each candidate's objective as α·statistical percentile + (1−α)·anti-sharing score − 6 × the number of numbers shared with the grids already chosen.
-3. Reject any candidate sharing more than **2 numbers** with another grid.
-4. Draw the final grid at random from the top 1% (soft-max). Regenerating therefore gives a different grid of the same quality.
+"Analyser mes grilles" (`POST /api/{game}/analyse`) computes the chances of the user's own grids (exact when they
+are disjoint, seeded simulation otherwise) and compares them with the best possible series of the same size.
 
-The user setting (Statistiques / Équilibre / Anti-partage, or a 0–100% slider) shifts every α by
-±0.4 and recomputes the 4 grids. Each grid shows three scores: **statistique** (combined
-indicator, percentile against random grids), **anti-partage** (share of random grids judged more
-popular) and **global** (weighted by the setting). It also shows the detailed criteria: ranks and
-gaps of each number, popularity, structure, patterns detected, overlap with the other grids.
+### 4.3 Probabilities: what the player can and cannot change
+
+Calculations by the `probabilist` agent (`.claude/agents/probabilist.md`) on 1,139 real draws per game:
+
+- **Draws are random.** χ² uniformity test: Lotto p = 0.10, EuroMillions p = 0.34.
+- **The past does not predict the next draw.** In walk-forward, the correlation between a number's frequency over 104 draws and
+  its appearance in the next draw is r = 0.0005 (p = 0.91) for Lotto and r = 0.0012 (p = 0.79) for EuroMillions.
+- **Exact probabilities.** Any Lotto prize: 1 in 10.67. Any EuroMillions prize: 1 in 12.97. Jackpot: 1 in 8,145,060 / 139,838,160.
+- **Coverage, 4 grids.** The expected number of prizes is fixed (0.375 Lotto, 0.308 EuroMillions). Disjoint grids raise
+  P(at least one prize) and lower the variance:
+
+| | 4 random grids | 4 disjoint grids | Variance of number of winning grids |
+|---|---|---|---|
+| Lotto | 32.55% | **36.06%** | −23% |
+| EuroMillions | 27.45% | **29.29%** | −14% |
+
+- **Expected value.** With the mean amounts paid per rank over 2 years (draws with at least one winner in any
+  country), the return excluding the jackpot is about 30% of the stake for Lotto and 19% for EuroMillions. Unshared,
+  a grid only breaks even with a jackpot of about €8.5M (Lotto) or €282M (EuroMillions, **above the €250M cap**:
+  never reached).
+- **Sharing.** E[share] = (1 − e^{−λ})/λ. In the Belgian data, Lotto draws made only of numbers ≤ 31 (45 draws) have
+  about 1.5× more rank-5 winners than the other draws (Spearman ρ = 0.48 between "numbers ≤ 31" and winners/expected).
+
+Each series shows these figures (`analysis` field of a generation: exact computation for generated series; a seeded
+Monte-Carlo simulation of 100,000 draws only for user grids that share numbers). The *Algorithmes* page shows the exact table per rank
+(`GET /api/{game}/probabilities`).
 
 ## 5. Evaluating the algorithms (backtest)
 
@@ -184,21 +228,19 @@ gaps of each number, popularity, structure, patterns detected, overlap with the 
 - **Real return** computed with the official amounts per rank of each draw.
 - Mean anti-sharing score and expected jackpot share.
 
-**Results (200 Lotto draws, Dec 2024 → Nov 2026, 2,000 grids per strategy):**
+**Results (200 Lotto draws up to Nov 2026, 10 grids per draw, balanced setting):**
 
-| Strategy | Correct numbers / grid | p vs theory | Expected jackpot share |
-|---|---|---|---|
-| Uniform random | 0.800 | 0.98 | 83.8% |
-| Frequencies | 0.828 | 0.44 | 88.6% |
-| Trends | 0.810 | 0.77 | 88.3% |
-| Hybrid | 0.842 | 0.21 | 89.4% |
-| Anti-sharing | 0.841 | 0.23 | **90.2%** |
-| Overdue numbers (control) | 0.742 | 0.14 | 83.4% |
+| Strategy | Correct numbers / grid | p vs theory | Draws with ≥ 1 prize | Expected jackpot share |
+|---|---|---|---|---|
+| Uniform random | 0.780 | 0.25 | 57.0% | 83.7% |
+| **Coverage (current generator)** | 0.810 | 0.57 | **71.5%** | 84.7% |
+| Frequencies (control) | 0.797 | 0.91 | 55.5% | 83.9% |
+| Trends (control) | 0.841 | 0.09 | 59.0% | 83.6% |
+| Overdue numbers (control) | 0.772 | 0.21 | 59.0% | 83.5% |
 
-**Conclusion.** No strategy does significantly better than chance on the number of correct numbers,
-as theory predicts. The gaps are the same size as the confidence intervals. On the other hand, the
-anti-sharing strategy increases the share of the jackpot kept if you win (+7.6% relative to random
-at Lotto, according to the model). This is the only measurable lever, and it remains an estimate.
+**Conclusion.** No method beats chance on the number of correct numbers, as theory predicts. With 10 grids per
+draw the theoretical gain of coverage on "draws with ≥ 1 prize" is +4 points, smaller than the standard error over
+100–200 draws (≈ 4–5 points): this backtest column is noise, and the exact probabilities above are the reference. The history-based methods are kept only as controls.
 
 > A methodological note learned during development: a naive test that treats the grids of one draw as
 > independent produced "significant" p-values (0.006). They disappear with the correct inference.
@@ -210,7 +252,7 @@ at Lotto, according to the model). This is the only measurable lever, and it rem
 |---|---|
 | **Dashboard** `/` | last official draw (with "verified ×2" badge), sync, analysed draws, χ² test; **the 4 grids** with "Générer 4 nouvelles grilles", per-grid regeneration, favourites, copy, priority setting; most/least frequent numbers, absent numbers, recent draws |
 | **Statistiques** `/statistiques` | windows Année / 30 / 60 / 90 / Tout; frequency histogram (or gap / weighted) with expected value; rolling-30 evolution curves; monthly heatmap; sortable table; pairs/triplets vs the chance maximum; parity, small/large, sums, tens, consecutive numbers, repeats; stars |
-| **Algorithmes** `/algorithmes` | configurable backtest (50–300 draws, 5–20 grids); CI chart, cumulative means, detailed table; method sheets (value / limits / contribution); anti-sharing model: diagnostics, per-number popularity, examples, hypotheses, "Analyser ma grille" |
+| **Probabilités** `/algorithmes` | exact table per rank, expected return, break-even jackpot; "Analyser mes grilles" (1–10 grids); configurable backtest (50–300 draws, 5–20 grids) with CI chart, cumulative means, detailed table; method sheets |
 | **Historique** `/historique` | favourites and all saved generations |
 | **Tirages** `/tirages` | official list, source and per-draw verification status |
 
@@ -225,13 +267,15 @@ honesty messages built into the UI.
 
 ## 7. Quality
 
-- 39 tests (`backend/tests`):
+- 44 tests (`backend/tests`):
   - official rules and exact probabilities;
   - parser (valid draws, rejected cases, the API's padded `drawType`);
   - no duplicates on sync;
   - sync behaviour when the source is down;
   - throttling;
-  - rule compliance of 180 generated batches (count, range, no duplicates, extras, 4 different grids, overlap ≤ 2);
+  - rule compliance of 90 generated series (count, range, no duplicates, extras, 4 disjoint grids);
+  - **uniformity** of the generator (χ² over 400 series, no number missing) and bounded bias under the default filter;
+  - batch analysis checked against the exact probabilities (single grid, 4 disjoint grids);
   - single-slot regeneration;
   - popularity model (planted preferences recovered);
   - **no look-ahead** in the backtest;
@@ -244,4 +288,4 @@ honesty messages built into the UI.
   - CSP and security headers;
   - generic errors returned to the client;
   - non-root, read-only container.
-- Review agents (`.claude/agents/`): `security-auditor` and `ui-challenger`.
+- Review agents (`.claude/agents/`): `security-auditor`, `ui-challenger` and `probabilist` (re-derives every probability, simulates the generator, hunts statistical traps).
