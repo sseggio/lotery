@@ -8,7 +8,7 @@ import { SyncButton } from "../components/Layout";
 import { Ball, Balls, Card, ErrorState, Kpi, Notice, SectionTitle, Skeleton, useNow } from "../components/ui";
 import { api, FreqRow, Generation } from "../lib/api";
 import { useApp } from "../lib/app-context";
-import { fmtDate, fmtDateTime, fmtInt, fmtNum, fmtP, fmtPct, fmtRelative } from "../lib/format";
+import { fmtDate, fmtDateTime, fmtInt, fmtNum, fmtP, fmtRelative } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 
 function NumberList({ title, rows, icon, value }: { title: string; rows?: FreqRow[]; icon: React.ReactNode; value: (r: FreqRow) => string }) {
@@ -85,13 +85,11 @@ export default function Home() {
     const r = bt.data?.results;
     if (!r) return null;
     const rnd = r.find((x) => x.strategy === "aleatoire");
-    const cov = r.find((x) => x.strategy === "couverture");
     const controls = r.filter((x) => ["frequence", "tendance", "retard"].includes(x.strategy));
-    if (!rnd || !cov || !controls.length) return null;
+    if (!rnd || !controls.length) return null;
     return {
-      n: bt.data!.n_test_draws, perDraw: bt.data!.grids_per_draw, random: rnd.mean_hits, theory: bt.data!.theoretical_mean_hits,
+      n: bt.data!.n_test_draws, random: rnd.mean_hits, theory: bt.data!.theoretical_mean_hits,
       controls: controls.reduce((a, x) => a + x.mean_hits, 0) / controls.length,
-      covPrize: cov.draws_with_prize_pct, rndPrize: rnd.draws_with_prize_pct,
     };
   })();
   const newerDraws = gen && s?.last_draw && s.last_draw.draw_id > gen.last_draw_id;
@@ -177,7 +175,7 @@ export default function Home() {
             <span>
               <strong className="font-semibold">Preuve sur {proof.n} tirages passés</strong>
               <span className="text-muted"> — bons numéros par grille : méthodes « fréquence / tendance / retard » {fmtNum(proof.controls, 2)} · hasard {fmtNum(proof.random, 2)} · théorie {fmtNum(proof.theory, 2)}.
-                {proof.covPrize != null && proof.rndPrize != null && <> Avec {proof.perDraw} grilles par tirage, au moins un gain sur {fmtPct(proof.covPrize, 0)} des tirages en couverture, contre {fmtPct(proof.rndPrize, 0)} au hasard.</>}</span>
+                {" "}Aucune méthode fondée sur l'historique ne fait mieux que le hasard.</span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">Voir les preuves <ArrowRight className="h-4 w-4" aria-hidden /></span>
           </Link>

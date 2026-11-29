@@ -158,6 +158,18 @@ def test_filter_avoids_most_played(db, lotto):
     assert all(g["anti_score"] >= 29 for g in filt)  # never among the 30 % most played (ref noise)
 
 
+def test_series_positions_are_exchangeable(db, lotto):
+    """Grids are drawn jointly: grid 4 must not be more "popular" than grid 1."""
+    load_into(db, lotto, synthetic_draws(lotto, 200, seed=13))
+    eng = Engine(load_history(db, lotto), ref_size=3000)
+    le31 = np.zeros((600, 4))
+    for seed in range(600):
+        for slot, gr in generate_grids(eng, 0.0, seed=seed).items():
+            le31[seed, slot - 1] = sum(n <= 31 for n in gr["numbers"])
+    diff = le31[:, 3] - le31[:, 0]
+    assert abs(diff.mean()) < 4 * diff.std() / np.sqrt(len(diff))
+
+
 def test_batch_analysis_matches_exact(lotto, euromillions):
     from app.engine import probability
 

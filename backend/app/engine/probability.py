@@ -26,7 +26,7 @@ from ..games import Game
 from .data import History
 
 N_SIM = 200_000
-PRIZE_WINDOW = 208  # draws (~2 years) used for the median amount of each rank
+PRIZE_WINDOW = 208  # draws (~2 years) used for the mean amount of each rank
 
 
 def top_tier(game: Game) -> str:
@@ -37,33 +37,43 @@ def p_any_prize(game: Game) -> float:
     return float(sum(game.tier_probabilities().values()))
 
 
-def prize_medians(h: History, window: int = PRIZE_WINDOW) -> dict[str, float | None]:
-    """Median amount (EUR) paid per winning board for each rank, over recent draws.
+def prize_means(h: History, window: int = PRIZE_WINDOW) -> dict[str, float | None]:
+    """Mean amount (EUR) paid per winning board for each rank, over recent draws.
 
-    Only draws where the rank had at least one Belgian winner are used. The top rank
-    (jackpot) is returned too but is not used for the expected value: its amount
-    depends on rollovers and is not representative of the next draw.
+    A draw counts for a rank as soon as the rank had a winner *anywhere* (all countries for
+    EuroMillions): conditioning on a Belgian winner would favour draws where the rank was
+    crowded, hence cheap. The mean (not the median) is what enters the expected value.
+    The top rank is returned too but not used for the expected value (rollovers).
     """
     out: dict[str, list[float]] = {t: [] for t in h.game.tier_names}
     for did in h.ids[-window:]:
-        for t, (winners, amount, _w) in (h.tiers.get(int(did)) or {}).items():
-            if t in out and winners and amount and amount > 0:
+        for t, (winners, amount, w_all) in (h.tiers.get(int(did)) or {}).items():
+            n = max(winners or 0, w_all or 0)
+            if t in out and n and amount and amount > 0:
                 out[t].append(amount / 100)
-    return {t: (float(np.median(v)) if v else None) for t, v in out.items()}
+    return {t: (float(np.mean(v)) if v else None) for t, v in out.items()}
 
 
-def expected_value(game: Game, medians: dict[str, float | None]) -> dict[str, Any]:
+# Official jackpot cap (EuroMillions: EUR 250M). A break-even jackpot above it is never reached.
+JACKPOT_CAP_EUR = {"euromillions": 250_000_000}
+
+
+def expected_value(game: Game, means: dict[str, float | None]) -> dict[str, Any]:
     """Expected return of one board, excluding the jackpot, and break-even jackpot."""
     probs = game.tier_probabilities()
     top = top_tier(game)
     price = game.base_price_cents / 100
-    ev_low = sum(probs[t] * (medians.get(t) or 0.0) for t in probs if t != top)
+    ev_low = sum(probs[t] * (means.get(t) or 0.0) for t in probs if t != top)
+    be = round((price - ev_low) / probs[top])
+    cap = JACKPOT_CAP_EUR.get(game.key)
     return {
         "price_eur": price,
         "ev_excl_jackpot_eur": round(ev_low, 4),
         "return_excl_jackpot_pct": round(ev_low / price * 100, 1),
         # Jackpot needed (if not shared) for the board to be a fair bet.
-        "break_even_jackpot_eur": round((price - ev_low) / probs[top]),
+        "break_even_jackpot_eur": be,
+        "jackpot_cap_eur": cap,
+        "break_even_reachable": cap is None or be <= cap,
         "jackpot_probability": probs[top],
     }
 
@@ -106,7 +116,7 @@ def _tier_index(game: Game) -> np.ndarray:
 
 
 def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
-                  medians: dict[str, float | None] | None = None, n_sim: int = N_SIM) -> dict[str, Any]:
+                  means: dict[str, float | None] | None = None, n_sim: int = N_SIM) -> dict[str, Any]:
     """Coverage of a set of grids played on the same draw."""
     n = len(grids)
     m = game.main
@@ -159,9 +169,10 @@ def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
         "jackpot_probability_any": round(n / game.n_combinations, 12),
         "cost_eur": round(n * game.base_price_cents / 100, 2),
     }
-    if medians is not None:
-        ev = expected_value(game, medians)
+    if means is not None:
+        ev = expected_value(game, means)
         out["ev_excl_jackpot_eur"] = round(ev["ev_excl_jackpot_eur"] * n, 3)
         out["return_excl_jackpot_pct"] = ev["return_excl_jackpot_pct"]
         out["break_even_jackpot_eur"] = ev["break_even_jackpot_eur"]
+        out["break_even_reachable"] = ev["break_even_reachable"]
     return out

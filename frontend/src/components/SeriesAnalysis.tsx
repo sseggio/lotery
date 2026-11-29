@@ -28,7 +28,7 @@ export function SeriesAnalysis({ a, odds }: { a: BatchAnalysis; odds: number }) 
     rows.push({
       label: "Retour moyen hors jackpot",
       value: `${fmtNum(a.ev_excl_jackpot_eur, 2)} € pour ${fmtNum(a.cost_eur, 2)} €`,
-      sub: `${fmtPct(a.return_excl_jackpot_pct, 0)} de la mise, d'après les gains médians réels`,
+      sub: `${fmtPct(a.return_excl_jackpot_pct, 0)} de la mise, d'après les gains moyens réellement payés`,
     });
   }
   return (
@@ -52,7 +52,9 @@ export function SeriesAnalysis({ a, odds }: { a: BatchAnalysis; odds: number }) 
         Le nombre moyen de gains est le même pour toutes les méthodes ({fmtNum(a.expected_prizes, 2)} par série) : on ne peut pas
         « prévoir » un tirage. Des grilles sans numéro commun ne perdent pas toutes en même temps, ce qui augmente la
         probabilité d'au moins un gain et réduit l'écart-type ({fmtNum(a.std_prizes, 2)} contre {fmtNum(a.std_prizes_independent, 2)}).
-        {a.break_even_jackpot_eur != null && <> Une grille ne devient rentable en moyenne qu'à partir d'un jackpot d'environ {fmtNum(a.break_even_jackpot_eur / 1e6, 1)} M€ non partagé.</>}
+        {a.break_even_jackpot_eur != null && (a.break_even_reachable === false
+          ? <> Même un jackpot au plafond ne rend pas une grille rentable en moyenne (il faudrait ≈ {fmtNum(a.break_even_jackpot_eur / 1e6, 0)} M€ non partagés).</>
+          : <> Une grille ne devient rentable en moyenne qu'à partir d'un jackpot d'environ {fmtNum(a.break_even_jackpot_eur / 1e6, 1)} M€ non partagé.</>)}
         {" "}Simulation de {fmtInt(a.n_simulations)} tirages officiels.
       </p>
     </Card>

@@ -61,7 +61,7 @@ def test_generation_analysis_and_probabilities(client):
     pr = client.get("/api/lotto/probabilities").json()
     assert [t["tier"] for t in pr["tiers"]][0] == "6"
     assert pr["tiers"][0]["one_in"] == 8145060
-    assert pr["expected_value"]["return_excl_jackpot_pct"] < 100
+    assert 0 < pr["expected_value"]["return_excl_jackpot_pct"] < 100
 
 
 def test_generate_validation(client):

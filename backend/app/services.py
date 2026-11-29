@@ -46,6 +46,7 @@ BACKTEST_DRAWS = (50, 100, 200, 300)
 BACKTEST_GRIDS = (5, 10, 20)
 BACKTEST_BALANCES = (0.0, 0.25, 0.5, 0.75, 1.0)
 MAX_GENERATIONS_KEPT = 500
+MAX_BATCH_CACHE = 200
 
 _engine_cache: dict[str, tuple[int, History, Engine]] = {}
 _stats_cache: dict[tuple, Any] = {}
@@ -235,11 +236,11 @@ def _grid_dict(row) -> dict[str, Any]:
     }
 
 
-def _medians(db: Database, game: Game) -> dict[str, float | None]:
+def _prize_means(db: Database, game: Game) -> dict[str, float | None]:
     def compute():
         h, _ = engine_for(db, game)
-        return probability.prize_medians(h)
-    return _memo(db, game, "prize_medians", compute)
+        return probability.prize_means(h)
+    return _memo(db, game, "prize_means", compute)
 
 
 def batch_analysis(db: Database, game: Game, grids: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -249,10 +250,14 @@ def batch_analysis(db: Database, game: Game, grids: list[dict[str, Any]]) -> dic
     pairs = [(g["numbers"], g["extras"]) for g in grids]
     key = "batch:" + repr(sorted((tuple(c), tuple(e or ())) for c, e in pairs))
     try:
-        medians = _medians(db, game)
+        means = _prize_means(db, game)
     except NotFound:
-        medians = None
-    return _memo(db, game, key, lambda: probability.analyse_batch(game, pairs, medians))
+        means = None
+    with _cache_lock:  # bound the memo: keep the most recent series only
+        batch_keys = [k for k in _stats_cache if k[2].startswith("batch:")]
+        for k in batch_keys[: max(0, len(batch_keys) - MAX_BATCH_CACHE)]:
+            del _stats_cache[k]
+    return _memo(db, game, key, lambda: probability.analyse_batch(game, pairs, means))
 
 
 def generation_dict(db: Database, gen_row, include_inactive: bool = False, analysis: bool = True) -> dict[str, Any]:
@@ -354,14 +359,14 @@ def strategies_info() -> list[dict[str, Any]]:
 
 
 def probabilities(db: Database, game: Game) -> dict[str, Any]:
-    """Exact rank probabilities, prize medians and coverage of 4 disjoint vs random grids."""
+    """Exact rank probabilities, mean prizes and coverage of 4 disjoint vs random grids."""
     def compute():
         probs = game.tier_probabilities()
-        medians = _medians(db, game)
-        ev = probability.expected_value(game, medians)
+        means = _prize_means(db, game)
+        ev = probability.expected_value(game, means)
         return {
             "tiers": [{"tier": t, "probability": probs[t], "one_in": round(1 / probs[t], 1),
-                       "median_amount_eur": medians.get(t)} for t in game.tier_names],
+                       "mean_amount_eur": means.get(t)} for t in game.tier_names],
             "p_any_prize": probability.p_any_prize(game),
             "expected_value": ev,
             "prize_window_draws": probability.PRIZE_WINDOW,

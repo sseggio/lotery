@@ -156,6 +156,33 @@ class Engine:
                 return c[i], None if e is None else e[i]
         return c[0], None if e is None else e[0]  # pragma: no cover - acceptance is >= 70 %
 
+    def sample_series(self, rng: np.random.Generator, excluded: float, n: int, batch: int = 64
+                      ) -> list[tuple[np.ndarray, np.ndarray | None]]:
+        """n disjoint grids drawn *jointly*: a random partition, accepted only if every grid passes the filter.
+
+        Drawing the grids one after the other would bias the last ones (fewer numbers left, so more
+        rejections of the "unpopular" numbers already used); joint rejection keeps the series
+        exchangeable: grid 1 and grid 4 follow the same distribution.
+        """
+        g = self.game
+        k, H = g.main.picks, g.main.size
+        thr = self.popularity_threshold(excluded)
+        for _ in range(500):
+            perm = np.argsort(rng.random((batch, H)), axis=1)[:, : n * k] + g.main.low
+            c = np.sort(perm.reshape(batch * n, k), axis=1).astype(np.int16)
+            e = None
+            if g.extra:
+                ke, E = g.extra.picks, g.extra.size
+                pe = np.argsort(rng.random((batch, E)), axis=1)[:, : n * ke] + g.extra.low
+                e = np.sort(pe.reshape(batch * n, ke), axis=1).astype(np.int16)
+            ok = (self.model.log_popularity(c, e) <= thr).reshape(batch, n).all(1)
+            hit = np.flatnonzero(ok)
+            if len(hit):
+                b = int(hit[0])
+                return [(c[b * n + j], None if e is None else e[b * n + j]) for j in range(n)]
+        # pragma: no cover - joint acceptance is >= ~20 % at the strongest setting
+        return [self.sample(rng, excluded) for _ in range(n)]
+
     def sample_control(self, rng: np.random.Generator, strategy: Strategy, n: int
                        ) -> tuple[np.ndarray, np.ndarray | None]:
         """n grids for a backtest control: uniform, or mildly tilted by a history indicator."""
@@ -178,16 +205,9 @@ class Engine:
         if strategy.key == "couverture":
             excl = excluded_fraction(balance)
             rows: list[tuple[np.ndarray, np.ndarray | None]] = []
-            used: set[int] = set()
-            used_e: set[int] = set()
-            for i in range(n):
-                if i % len(SLOTS) == 0:
-                    used, used_e = set(), set()
-                c, e = self.sample(rng, excl, used, used_e)
-                used |= set(int(x) for x in c)
-                if e is not None:
-                    used_e |= set(int(x) for x in e)
-                rows.append((c, e))
+            while len(rows) < n:
+                rows.extend(self.sample_series(rng, excl, len(SLOTS)))
+            rows = rows[:n]
             c = np.vstack([r[0] for r in rows])
             e = None if rows[0][1] is None else np.vstack([r[1] for r in rows])
         else:
@@ -314,9 +334,8 @@ def generate_grids(engine: Engine, balance: float, seed: int | None = None,
         others = [v for s, v in (existing or {}).items() if s != only_slot]
         out[only_slot] = engine.pick(rng, balance, others)
         return out
-    chosen: list[tuple[list[int], list[int] | None]] = []
-    for i in range(1, len(slots) + 1):
-        res = engine.pick(rng, balance, chosen)
-        out[i] = res
-        chosen.append((res["numbers"], res["extras"]))
+    series = engine.sample_series(rng, excluded_fraction(balance), len(slots))
+    for i, (c, e) in enumerate(series, start=1):
+        s = engine.score(c.reshape(1, -1), None if e is None else e.reshape(1, -1))
+        out[i] = engine.result(STRATEGIES["couverture"], balance, c, e, s, 0, excluded_fraction(balance))
     return out

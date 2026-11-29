@@ -55,12 +55,12 @@ export interface BatchAnalysis {
   p_at_least_one_big: number; p_at_least_one_big_independent: number; big_prize_label: string;
   std_prizes: number; std_prizes_independent: number; distribution_winning_grids: number[];
   jackpot_probability_any: number; cost_eur: number;
-  ev_excl_jackpot_eur?: number; return_excl_jackpot_pct?: number; break_even_jackpot_eur?: number;
+  ev_excl_jackpot_eur?: number; return_excl_jackpot_pct?: number; break_even_jackpot_eur?: number; break_even_reachable?: boolean;
 }
 export interface Probabilities {
-  tiers: { tier: string; probability: number; one_in: number; median_amount_eur: number | null }[];
+  tiers: { tier: string; probability: number; one_in: number; mean_amount_eur: number | null }[];
   p_any_prize: number; prize_window_draws: number;
-  expected_value: { price_eur: number; ev_excl_jackpot_eur: number; return_excl_jackpot_pct: number; break_even_jackpot_eur: number; jackpot_probability: number };
+  expected_value: { price_eur: number; ev_excl_jackpot_eur: number; return_excl_jackpot_pct: number; break_even_jackpot_eur: number; jackpot_cap_eur: number | null; break_even_reachable: boolean; jackpot_probability: number };
 }
 
 export interface Tuple { numbers: number[]; count: number; expected: number; expected_max_by_chance: number }

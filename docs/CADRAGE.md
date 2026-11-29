@@ -157,7 +157,8 @@ out 2.7× more often than chance. Worse, what it maximised has no predictive val
 1. **Uniform randomness.** Each grid is drawn uniformly, with a numpy generator seeded from
    `secrets.randbits(63)`. No number is favoured because of its past.
 2. **Coverage.** The 4 grids of a series never share a number (Lotto: 24 of 45; EuroMillions: 20 numbers
-   and 8 stars). Regenerating one grid keeps it disjoint from the other three.
+   and 8 stars). They are drawn **jointly** (random partition, accepted only if all 4 grids pass the filter), so
+   grid 4 follows the same distribution as grid 1. Regenerating one grid keeps it disjoint from the other three.
 3. **Bounded anti-sharing filter.** Combinations among the `x` % estimated to be the *most played* are
    rejected, and the grid is uniform among the rest. The setting maps to: Hasard pur 0%, Équilibré 10%,
    Anti-partage 30% (`x = 30 × (1 − balance)^1.585`). The filter is capped because chasing the *least*
@@ -189,11 +190,14 @@ Calculations by the `probabilist` agent (`.claude/agents/probabilist.md`) on 1,1
 | Lotto | 32.55% | **36.06%** | −23% |
 | EuroMillions | 27.45% | **29.29%** | −14% |
 
-- **Expected value.** With the median Belgian amounts per rank over 2 years, the return excluding the jackpot is about
-  30% of the stake for Lotto and 18% for EuroMillions. Unshared, a grid only breaks even with a jackpot of about
-  €8.5M (Lotto) or €290M (EuroMillions).
-- **Sharing.** E[share] = (1 − e^{−λ})/λ. In the Belgian data, a Lotto draw made only of numbers ≤ 31 has 1.6× more
-  rank-5 winners than expected (Spearman ρ = 0.48 between "numbers ≤ 31" and winners/expected).
+- **Expected value.** With the mean amounts paid per rank over 2 years (draws with at least one winner in any
+  country), the return excluding the jackpot is about 30% of the stake for Lotto and 19% for EuroMillions. Unshared,
+  a grid only breaks even with a jackpot of about €8.5M (Lotto) or €282M (EuroMillions, **above the €250M cap**:
+  never reached).
+- **The filter is not neutral per number.** Under the default setting the most played numbers (7, small numbers)
+  appear slightly less often in our grids, by design. Only "Hasard pur" is uniform per number.
+- **Sharing.** E[share] = (1 − e^{−λ})/λ. In the Belgian data, Lotto draws made only of numbers ≤ 31 (45 draws) have
+  about 1.5× more rank-5 winners than the other draws (Spearman ρ = 0.48 between "numbers ≤ 31" and winners/expected).
 
 Each series shows these figures (`analysis` field of a generation: seeded Monte-Carlo simulation of 200,000 draws
 compared with the exact formula for independent grids). The *Algorithmes* page shows the exact table per rank
@@ -226,9 +230,9 @@ compared with the exact formula for independent grids). The *Algorithmes* page s
 | Trends (control) | 0.841 | 0.09 | 59.0% | 83.6% |
 | Overdue numbers (control) | 0.772 | 0.21 | 59.0% | 83.5% |
 
-**Conclusion.** No method beats chance on the number of correct numbers, as theory predicts. Coverage
-spreads the risk (more draws with at least one prize, same mean), and the filter slightly raises the expected
-share. The history-based methods are kept only as controls.
+**Conclusion.** No method beats chance on the number of correct numbers, as theory predicts. With 10 grids per
+draw the theoretical gain of coverage on "draws with ≥ 1 prize" is +4 points, smaller than the standard error over
+100–200 draws (≈ 4–5 points): this backtest column is noise, and the exact probabilities above are the reference. The history-based methods are kept only as controls.
 
 > A methodological note learned during development: a naive test that treats the grids of one draw as
 > independent produced "significant" p-values (0.006). They disappear with the correct inference.

@@ -12,21 +12,21 @@ import { useAsync } from "../lib/hooks";
 
 const METHODS = [
   { name: "Tirage uniforme (graine cryptographique)", what: "Chaque grille est tirée au hasard parmi toutes les combinaisons autorisées, avec une graine issue du générateur cryptographique du système.",
-    pro: "Aucun numéro n'est favorisé ni oublié : sur des milliers de séries, chaque numéro sort aussi souvent que le hasard le prévoit (test χ² en intégration continue).",
+    pro: "Aucun numéro n'est favorisé pour son passé. Grille uniforme parmi les combinaisons non écartées ; en « Hasard pur », chaque numéro sort aussi souvent que le hasard le prévoit (test χ² dans les tests automatiques). Les 4 grilles sont tirées ensemble : la grille 4 suit la même loi que la grille 1.",
     con: "Ne « bat » pas le hasard : c'est impossible, chaque combinaison a la même probabilité.", use: "Base de toutes les grilles générées." },
   { name: "Couverture (grilles disjointes)", what: "Les 4 grilles d'une série n'ont aucun numéro commun (Lotto : 24 numéros sur 45 ; EuroMillions : 20 numéros et 8 étoiles).",
-    pro: "À coût égal, augmente la probabilité d'au moins un gain (Lotto : 36,1 % contre 32,6 % pour 4 grilles au hasard ; EuroMillions : 29,3 % contre 27,5 %) et réduit la variance.",
+    pro: "À coût égal, augmente la probabilité d'au moins un gain (Lotto : 36,1 % contre 32,6 % pour 4 grilles au hasard ; EuroMillions : 29,3 % contre 27,4 %) et réduit la variance.",
     con: "Le nombre moyen de gains est inchangé (0,375 par série au Lotto) : on répartit le risque, on ne crée pas de chance.", use: "Les 4 grilles du tableau de bord." },
   { name: "Modèle de popularité (anti-partage)", what: "Estime à quel point une combinaison est jouée, à partir du nombre réel de gagnants belges par rang. Les combinaisons estimées les plus jouées sont écartées (0 à 30 % selon le réglage).",
-    pro: "Seul levier sur l'espérance : moins de co-gagnants = part plus grosse. Au Lotto, un tirage de 6 numéros ≤ 31 a 1,6× plus de gagnants du rang 5 que prévu.",
-    con: "Estimation indirecte, gain modeste (+1 à +2 % de part espérée). Filtrer davantage concentrerait les grilles sur quelques numéros : le filtre est donc plafonné.",
+    pro: "Seul levier sur l'espérance : moins de co-gagnants = part plus grosse. Au Lotto, les tirages de 6 numéros ≤ 31 ont environ 1,5× plus de gagnants du rang 5 que les autres (45 tirages observés).",
+    con: "Estimation indirecte, gain modeste (+1 à +2 % de part espérée). Le filtre modifie un peu la fréquence des numéros (le 7, très joué, sort moins souvent dans nos grilles). Filtrer davantage les concentrerait sur quelques numéros : le filtre est donc plafonné à 30 %.",
     use: "Filtre appliqué à toutes les grilles ; score anti-partage." },
   { name: "Analyse fréquentielle, tendances, retards", what: "Fréquence sur ~1 an, moyenne mobile exponentielle, tirages depuis la dernière sortie.",
     pro: "Décrit fidèlement le passé (pages Statistiques).",
-    con: "Sur 2016–2026, la fréquence passée d'un numéro n'a aucune corrélation avec sa sortie au tirage suivant (r = 0,0005, p = 0,91 au Lotto). Croire qu'un numéro « doit » sortir est l'erreur du joueur.",
+    con: "Sur 2016–2026, la fréquence passée d'un numéro n'a aucune corrélation avec sa sortie au tirage suivant (corrélation ≈ 0 au Lotto comme à l'EuroMillions). Croire qu'un numéro « doit » sortir est l'erreur du joueur.",
     use: "Témoins dans le backtest uniquement. L'ancienne version les maximisait, d'où les mêmes numéros dans toutes les grilles." },
-  { name: "Loi hypergéométrique et calcul exact", what: "Probabilité exacte de chaque rang, espérance du nombre de bons numéros, retour moyen d'après les gains médians réels.",
-    pro: "Donne la référence : 0,8 bon numéro par grille au Lotto, 1 gain sur 10,7 grilles, retour moyen hors jackpot ≈ 30 % de la mise.",
+  { name: "Loi hypergéométrique et calcul exact", what: "Probabilité exacte de chaque rang, espérance du nombre de bons numéros, retour moyen d'après les gains moyens réellement payés.",
+    pro: "Donne la référence : 0,8 bon numéro par grille au Lotto, 1 gain sur 10,7 grilles, retour moyen hors jackpot ≈ 30 % de la mise au Lotto, ≈ 19 % à l'EuroMillions.",
     con: "Confirme qu'aucune combinaison n'est plus probable qu'une autre et que l'espérance reste inférieure à la mise.", use: "Tableau des probabilités et analyse de chaque série." },
 ];
 
@@ -40,17 +40,17 @@ function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
   return (
     <section aria-labelledby="proba-title">
       <SectionTitle id="proba-title" title="Probabilités exactes"
-        subtitle="Pour une grille, quelle qu'elle soit. Montants : médiane des gains belges réellement payés par rang." />
+        subtitle="Pour une grille, quelle qu'elle soit. Montants : moyenne des gains réellement payés par rang." />
       {pr.error && <ErrorState message={pr.error} onRetry={pr.reload} />}
       {!d ? <Skeleton className="h-64" /> : (
         <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
           <Card className="min-w-0 p-4 sm:p-5">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[340px] text-sm tabular">
-                <caption className="sr-only">Probabilité et gain médian par rang</caption>
+                <caption className="sr-only">Probabilité et gain moyen par rang</caption>
                 <thead className="text-left text-xs text-muted">
                   <tr><th className="py-2 pr-3 font-medium">Rang</th><th className="pr-3 text-right font-medium">1 chance sur</th>
-                    <th className="pr-3 text-right font-medium">Probabilité</th><th className="text-right font-medium">Gain médian</th></tr>
+                    <th className="pr-3 text-right font-medium">Probabilité</th><th className="text-right font-medium">Gain moyen</th></tr>
                 </thead>
                 <tbody>
                   {d.tiers.map((t, i) => (
@@ -58,7 +58,7 @@ function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
                       <td className="py-1.5 pr-3 font-medium">{t.tier}</td>
                       <td className="pr-3 text-right">{fmtInt(Math.round(t.one_in))}</td>
                       <td className="pr-3 text-right text-muted">{t.probability < 1e-4 ? t.probability.toExponential(2).replace(".", ",") : fmtPct(t.probability * 100, 2)}</td>
-                      <td className="text-right">{t.median_amount_eur == null ? "—" : i === 0 ? "variable" : `${fmtNum(t.median_amount_eur, t.median_amount_eur < 100 ? 2 : 0)} €`}</td>
+                      <td className="text-right">{t.mean_amount_eur == null ? "—" : i === 0 ? "variable" : `${fmtNum(t.mean_amount_eur, t.mean_amount_eur < 100 ? 2 : 0)} €`}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -72,10 +72,12 @@ function ProbabilitySection({ game, info }: { game: string; info?: GameInfo }) {
               <div className="text-2xl font-semibold tabular">{fmtNum(d.expected_value.ev_excl_jackpot_eur, 2)} € <span className="text-sm font-normal text-muted">pour {fmtNum(d.expected_value.price_eur, 2)} € misés ({fmtPct(d.expected_value.return_excl_jackpot_pct, 0)})</span></div></div>
             <div><div className="label">Jackpot à partir duquel une grille est rentable en moyenne</div>
               <div className="text-2xl font-semibold tabular">≈ {fmtNum(d.expected_value.break_even_jackpot_eur / 1e6, 1)} M€</div>
-              <div className="text-xs text-muted">s'il n'est pas partagé ; avec le partage, il faut davantage.</div></div>
+              <div className="text-xs text-muted">{d.expected_value.break_even_reachable
+                ? "s'il n'est pas partagé ; avec le partage, il faut davantage."
+                : `au-delà du plafond officiel de ${fmtNum((d.expected_value.jackpot_cap_eur ?? 0) / 1e6, 0)} M€ : jamais atteint, l'espérance reste inférieure à la mise.`}</div></div>
             <p className="mt-auto text-xs leading-relaxed text-muted">
               {info ? `Jackpot : 1 chance sur ${fmtInt(info.n_combinations)}. ` : ""}Les tirages sont indépendants : ces probabilités sont les mêmes
-              à chaque tirage, pour toutes les grilles, quel que soit l'historique. Gains médians sur les {d.prize_window_draws} derniers tirages.
+              à chaque tirage, pour toutes les grilles, quel que soit l'historique. Gains moyens sur les {d.prize_window_draws} derniers tirages.
             </p>
           </Card>
         </div>
@@ -222,7 +224,8 @@ function BacktestSection({ game, info }: { game: string; info?: GameInfo }) {
             <p className="mt-3 text-xs leading-relaxed text-muted">
               {d.method} Les grilles d'un même tirage étant corrélées, les p-values sont calculées sur les moyennes par tirage.
               Correction de Bonferroni pour {others.length} comparaisons : seuil {fmtNum(0.05 / Math.max(1, others.length), 3)}.
-              Le « retour réel » utilise les montants officiels publiés pour chaque rang ; il est dominé par la rareté des gros lots
+              « Tirages gagnants » et « retour réel » sont très bruités sur quelques centaines de tirages (un seul gros lot change tout) :
+              pour la couverture, référez-vous aux probabilités exactes de chaque série. Le « retour réel » utilise les montants officiels publiés pour chaque rang ; il est dominé par la rareté des gros lots
               {info ? ` (probabilité du rang 1 : 1 sur ${fmtInt(info.n_combinations)})` : ""}.
             </p>
           </Card>
