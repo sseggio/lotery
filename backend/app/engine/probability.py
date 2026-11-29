@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from itertools import combinations
 from math import comb
 from typing import Any, Iterator
 
@@ -89,11 +90,13 @@ def expected_value(game: Game, means: dict[str, float | None]) -> dict[str, Any]
 
 # ---- exact coverage of disjoint grids ------------------------------------------
 def max_disjoint(game: Game) -> int:
-    """Largest number of grids that can be pairwise disjoint (numbers and stars)."""
-    n = game.main.size // game.main.picks
-    if game.extra:
-        n = min(n, game.extra.size // game.extra.picks)
-    return n
+    """Largest number of grids with pairwise disjoint numbers.
+
+    For EuroMillions the stars do not need to be disjoint: with disjoint numbers, any set of
+    *distinct* star pairs gives exactly the same chances (checked exactly by enumeration of
+    the 66 star draws), so up to 10 grids (50 / 5) are possible.
+    """
+    return game.main.size // game.main.picks
 
 
 def _compositions(total: int, caps: list[int]) -> Iterator[tuple[int, ...]]:
@@ -122,43 +125,62 @@ def _hypergeom_split(size: int, picks: int, n: int) -> list[tuple[float, tuple[i
     return out
 
 
-def exact_disjoint(game: Game, n: int) -> dict[str, Any]:
-    """Exact distribution of the number of winning grids for n pairwise disjoint grids.
+def canonical_star_pairs(game: Game, n: int) -> list[tuple[int, ...]]:
+    """n distinct star pairs (disjoint as long as possible); any distinct set has the same chances."""
+    assert game.extra is not None
+    e = game.extra
+    disjoint = [tuple(range(e.low + e.picks * i, e.low + e.picks * (i + 1))) for i in range(e.size // e.picks)]
+    others = [c for c in combinations(range(e.low, e.high + 1), e.picks) if c not in disjoint]
+    return (disjoint + others)[:n]
 
-    By symmetry it does not depend on which numbers the grids hold: every disjoint
-    series of n grids has exactly the same chances.
+
+def exact_disjoint(game: Game, n: int, star_sets: list[tuple[int, ...]] | None = None) -> dict[str, Any]:
+    """Exact distribution of the number of winning grids for n grids with disjoint numbers.
+
+    The main numbers follow a multivariate hypergeometric split over the n grids + the rest.
+    Lotto: the bonus is uniform among the 39 non-drawn numbers. EuroMillions: every star
+    draw (66 pairs) is enumerated against the grids' stars (`star_sets`, distinct pairs by
+    default). By symmetry the result does not depend on which numbers the grids hold.
     """
     if not 1 <= n <= max_disjoint(game):
         raise ValueError("too many grids to be disjoint")
     k = game.main.picks
-    big = [i for i, t in enumerate(game.tier_names) if int(t[0]) >= 3]
-    dist = [0.0] * (n + 1)
+    lut = _tier_index(game)
+    big = np.array([i for i, t in enumerate(game.tier_names) if int(t[0]) >= 3])
+    split = _hypergeom_split(game.main.size, k, n)
+    A = np.array([a for _, a in split], dtype=np.int64)        # (C, n + 1), last column = rest
+    pr = np.array([p for p, _ in split])
+    dist = np.zeros(n + 1)
     p_big = 0.0
 
-    def add(p: float, results: list[str | None]) -> None:
+    def add(weights: np.ndarray, tiers: np.ndarray) -> None:
         nonlocal p_big
-        dist[sum(r is not None for r in results)] += p
-        if any(r is not None and game.tier_names.index(r) in big for r in results):
-            p_big += p
+        won = (tiers >= 0).sum(1)
+        np.add.at(dist, won, weights)
+        p_big += float(weights[np.isin(tiers, big).any(1)].sum())
 
-    main = _hypergeom_split(game.main.size, k, n)
     if game.has_bonus:
         others = game.main.size - k  # the bonus is uniform among the non-drawn numbers
-        for p, a in main:
-            for g in range(n + 1):  # group holding the bonus (n = rest)
-                cap = (k - a[g]) if g < n else (game.main.size - n * k - a[n])
-                pb = cap / others
-                if pb:
-                    add(p * pb, [game.tier_name(a[i], int(i == g)) for i in range(n)])
+        rest = game.main.size - n * k
+        for g in range(n + 1):       # group holding the bonus (n = rest)
+            cap = (k - A[:, g]) if g < n else (rest - A[:, n])
+            w = pr * cap / others
+            b = np.zeros((len(A), n), dtype=np.int64)
+            if g < n:
+                b[:, g] = 1
+            add(w, lut[A[:, :n], b])
     else:
         assert game.extra is not None
-        stars = _hypergeom_split(game.extra.size, game.extra.picks, n)
-        for p, a in main:
-            for q, b in stars:
-                add(p * q, [game.tier_name(a[i], b[i]) for i in range(n)])
-    mean = sum(i * d for i, d in enumerate(dist))
-    var = sum(i * i * d for i, d in enumerate(dist)) - mean ** 2
-    return {"distribution": dist, "p_at_least_one": 1 - dist[0], "p_big": p_big,
+        e = game.extra
+        sets = star_sets or canonical_star_pairs(game, n)
+        draws = list(combinations(range(e.low, e.high + 1), e.picks))
+        for d in draws:
+            b = np.array([len(set(d) & set(x)) for x in sets], dtype=np.int64)
+            add(pr / len(draws), lut[A[:, :n], np.broadcast_to(b, (len(A), n))])
+    idx = np.arange(n + 1)
+    mean = float((idx * dist).sum())
+    var = float((idx ** 2 * dist).sum()) - mean ** 2
+    return {"distribution": [float(x) for x in dist], "p_at_least_one": float(1 - dist[0]), "p_big": p_big,
             "std": float(np.sqrt(max(var, 0.0))), "mean": mean}
 
 
@@ -176,10 +198,11 @@ def coverage_curve(game: Game) -> list[dict[str, Any]]:
 
 
 def is_disjoint(grids: list[tuple[list[int], list[int] | None]]) -> bool:
+    """Numbers pairwise disjoint (and, with stars, star sets pairwise distinct)."""
     nums = [x for c, _ in grids for x in c]
     if len(nums) != len(set(nums)):
         return False
-    stars = [x for _, e in grids for x in (e or [])]
+    stars = [tuple(sorted(e)) for _, e in grids if e]
     return len(stars) == len(set(stars))
 
 
@@ -234,7 +257,7 @@ def analyse_batch(game: Game, grids: list[tuple[list[int], list[int] | None]],
     big_names = [t for t in game.tier_names if int(t[0]) >= 3]
     p_big1 = sum(probs[t] for t in big_names)
     if is_disjoint(grids) and n <= max_disjoint(game):
-        ex = exact_disjoint(game, n)
+        ex = exact_disjoint(game, n, [tuple(sorted(e)) for _, e in grids] if game.extra else None)
         stats = {"method": "exact", "p_any": ex["p_at_least_one"], "p_big": ex["p_big"],
                  "std": ex["std"], "dist": ex["distribution"]}
     else:

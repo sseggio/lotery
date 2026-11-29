@@ -94,9 +94,9 @@ def test_generated_grids_respect_rules(db, game_key):
             assert len(seen) == n_grids
             vals = [set(x["numbers"]) for x in grids.values()]
             assert len(set().union(*vals)) == n_grids * g.main.picks  # a series covers distinct numbers
-            if g.extra:
-                stars = [set(x["extras"]) for x in grids.values()]
-                assert len(set().union(*stars)) == n_grids * g.extra.picks
+            if g.extra:  # distinct star pairs (stars themselves may repeat across grids)
+                pairs = {tuple(x["extras"]) for x in grids.values()}
+                assert len(pairs) == n_grids
     with pytest.raises(ValueError):
         generate_grids(eng, seed=0, n_grids=eng.max_grids() + 1)
 
@@ -167,8 +167,24 @@ def test_exact_disjoint_against_simulation(game_key):
     assert abs(sim["p_any"] - ex["p_at_least_one"]) < 5 * se
     # More disjoint grids = better chances, and always better than independent random grids.
     curve = probability.coverage_curve(g)
+    assert len(curve) == g.main.size // g.main.picks  # 7 Lotto, 10 EuroMillions
     assert all(a["p_at_least_one_prize"] < b["p_at_least_one_prize"] for a, b in zip(curve, curve[1:]))
     assert all(r["p_at_least_one_prize"] >= r["p_at_least_one_prize_independent"] - 1e-12 for r in curve)
+
+
+def test_star_structure_does_not_matter(euromillions):
+    """With disjoint numbers, any set of distinct star pairs has exactly the same chances."""
+    from app.engine import probability
+
+    for n in (2, 7, 10):
+        base = probability.exact_disjoint(euromillions, n)["p_at_least_one"]
+        rng = np.random.default_rng(n)
+        import itertools
+        pairs = list(itertools.combinations(range(1, 13), 2))
+        for _ in range(5):
+            sets = [pairs[i] for i in rng.choice(len(pairs), n, replace=False)]
+            assert probability.exact_disjoint(euromillions, n, sets)["p_at_least_one"] == pytest.approx(base, abs=1e-12)
+    assert probability.exact_disjoint(euromillions, 10)["p_at_least_one"] == pytest.approx(0.65648, abs=1e-5)
 
 
 def test_batch_analysis_matches_exact(lotto, euromillions):

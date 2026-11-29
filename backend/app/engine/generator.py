@@ -29,6 +29,7 @@ most grids (number 4 in 76 % of the "frequency" grids); see docs/CADRAGE.md.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any
 
 import numpy as np
@@ -117,15 +118,11 @@ class Engine:
 
     # ---- sampling -------------------------------------------------------
     def max_grids(self) -> int:
-        g = self.game
-        n = g.main.size // g.main.picks
-        if g.extra:
-            n = min(n, g.extra.size // g.extra.picks)
-        return n
+        return self.game.main.size // self.game.main.picks
 
     def sample(self, rng: np.random.Generator, avoid: set[int] | None = None,
-               avoid_extra: set[int] | None = None) -> tuple[np.ndarray, np.ndarray | None]:
-        """One grid, uniform among the numbers (and stars) not used by the other grids."""
+               avoid_extra: list[list[int]] | None = None) -> tuple[np.ndarray, np.ndarray | None]:
+        """One grid, uniform among the numbers not used by the other grids (and a new star pair)."""
         g = self.game
         allowed = np.array([n for n in range(g.main.low, g.main.high + 1) if n not in (avoid or set())])
         if len(allowed) < g.main.picks:
@@ -133,10 +130,10 @@ class Engine:
         c = _uniform_subsets(rng, allowed, g.main.picks, 1)[0]
         e = None
         if g.extra:
-            allowed_e = np.array([n for n in range(g.extra.low, g.extra.high + 1) if n not in (avoid_extra or set())])
-            if len(allowed_e) < g.extra.picks:
-                allowed_e = np.arange(g.extra.low, g.extra.high + 1)
-            e = _uniform_subsets(rng, allowed_e, g.extra.picks, 1)[0]
+            # Stars: any pair not already used by another grid (distinct pairs = best chances).
+            taken = {tuple(sorted(x)) for x in (avoid_extra or [])}
+            pairs = [p for p in combinations(range(g.extra.low, g.extra.high + 1), g.extra.picks) if p not in taken]
+            e = np.array(pairs[int(rng.integers(len(pairs)))], dtype=np.int16)
         return c, e
 
     def sample_series(self, rng: np.random.Generator, n: int) -> list[tuple[np.ndarray, np.ndarray | None]]:
@@ -148,8 +145,10 @@ class Engine:
         mains = np.sort(perm.reshape(n, g.main.picks), axis=1).astype(np.int16)
         extras = None
         if g.extra:
-            pe = rng.permutation(np.arange(g.extra.low, g.extra.high + 1))[: n * g.extra.picks]
-            extras = np.sort(pe.reshape(n, g.extra.picks), axis=1).astype(np.int16)
+            # n distinct star pairs, uniformly among all sets of n distinct pairs.
+            pairs = list(combinations(range(g.extra.low, g.extra.high + 1), g.extra.picks))
+            pick = rng.choice(len(pairs), size=n, replace=False)
+            extras = np.array([pairs[i] for i in pick], dtype=np.int16)
         return [(mains[i], None if extras is None else extras[i]) for i in range(n)]
 
     def sample_control(self, rng: np.random.Generator, strategy: Strategy, n: int
@@ -172,8 +171,8 @@ class Engine:
         """n grids for the backtest. "couverture" grids come in disjoint series of 4."""
         if strategy.key == "couverture":
             rows: list[tuple[np.ndarray, np.ndarray | None]] = []
-            while len(rows) < n:
-                rows.extend(self.sample_series(rng, DEFAULT_GRIDS))
+            while len(rows) < n:  # largest disjoint series first (e.g. 10 Lotto grids = 7 + 3)
+                rows.extend(self.sample_series(rng, min(self.max_grids(), n - len(rows))))
             rows = rows[:n]
             c = np.vstack([r[0] for r in rows])
             e = None if rows[0][1] is None else np.vstack([r[1] for r in rows])
@@ -193,7 +192,7 @@ class Engine:
     def pick(self, rng: np.random.Generator, others: list[tuple[list[int], list[int] | None]]) -> dict[str, Any]:
         """One grid of an existing series, disjoint from the other grids."""
         avoid = {int(x) for c, _ in others for x in c}
-        avoid_e = {int(x) for _, e in others for x in (e or [])}
+        avoid_e = [list(e) for _, e in others if e]
         c, e = self.sample(rng, avoid, avoid_e)
         overlap = max((len(set(c.tolist()) & set(o)) for o, _ in others), default=0)
         return self.describe(STRATEGIES["couverture"], c, e, overlap)

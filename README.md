@@ -8,7 +8,7 @@ each method is (or isn't) worth.
   Loterie Nationale's statistics file. Nothing is invented.
 - 📊 **Statistics engine**: frequencies (year / 30 / 60 / 90 draws), gaps, moving averages,
   pairs and triplets, distributions. Each one is compared with its theoretical value under chance.
-- 🎯 **1 to 7 grids** (Lotto; 1 to 6 for EuroMillions) drawn uniformly at random with **no number in common**:
+- 🎯 **1 to 7 grids** (Lotto; 1 to 10 for EuroMillions) drawn uniformly at random with **no number in common**:
   the best possible chance of at least one prize for the money spent (Lotto, 4 grids: 36.1% vs 32.5% at random).
 - 🔍 **Analyse my grids**: exact chances of your usual grids, compared with the best possible series.
 - 🎲 **Exact probabilities**: per rank, per series (P(at least one prize) vs random grids), expected return and

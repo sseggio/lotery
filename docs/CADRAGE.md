@@ -153,7 +153,7 @@ same numbers came back again and again. On real data (150 series), number 4 was 
 "frequency" grids (13% expected), and numbers 7 and 33 never appeared. The most frequent number came
 out 2.7× more often than chance. Worse, what it maximised has no predictive value (see 4.3).
 
-**What the generator does now** (`backend/app/engine/generator.py`, December 2026):
+**What the generator does now** (`backend/app/engine/generator.py`, November 2026):
 
 The goal is the **best possible chances** for the money spent. The anti-sharing filter was dropped (it only
 changed the expected *share* of a prize, by 1–2%, and slightly biased the numbers).
@@ -163,16 +163,23 @@ changed the expected *share* of a prize, by 1–2%, and slightly biased the numb
    its past, and every grid position follows the same law.
 2. **Coverage.** The grids of a series never share a number. This maximises P(at least one prize) for a given
    number of grids, and **every disjoint series has exactly the same chances**: there is nothing else to optimise.
-3. **Number of grids.** The user picks 1 to 7 grids (Lotto, 42 of 45 numbers) or 1 to 6 (EuroMillions, limited
-   by the 12 stars). The chances are computed exactly (multivariate hypergeometric law, `exact_disjoint`):
+3. **Number of grids.** The user picks 1 to 7 grids (Lotto, 42 of 45 numbers) or 1 to 10 (EuroMillions, all 50
+   numbers). For EuroMillions only the star **pairs** must be distinct: with disjoint numbers, every set of distinct
+   pairs has exactly the same chances (exact enumeration of the 66 star draws), so the 12 stars are not a limit.
+   The chances are computed exactly (multivariate hypergeometric law, `exact_disjoint`):
 
 | Grids | Lotto: ≥ 1 prize (disjoint / random) | EuroMillions: ≥ 1 prize (disjoint / random) |
 |---|---|---|
-| 1 | 9.38% / 9.38% | 7.71% / 7.71% |
+| 1 | 9.37% / 9.37% | 7.71% / 7.71% |
 | 2 | 18.51% / 17.87% | 15.16% / 14.82% |
-| 4 | **36.06%** / 32.55% | **29.30%** / 27.45% |
+| 4 | **36.06%** / 32.55% | **29.29%** / 27.45% |
 | 6 | 52.66% / 44.60% | 42.42% / 38.20% |
-| 7 | 60.60% / 49.79% | — |
+| 7 | 60.60% / 49.79% | 48.60% / 42.96% |
+| 10 | — | 65.65% / 55.16% |
+
+An independent check by the `probabilist` agent found no partially overlapping series that beats a disjoint one
+(exact local search around disjoint series, 300 random overlapping configurations per case): for a given number of
+grids, disjoint grids give the best chance of at least one prize.
 
 "Analyser mes grilles" (`POST /api/{game}/analyse`) computes the chances of the user's own grids (exact when they
 are disjoint, seeded simulation otherwise) and compares them with the best possible series of the same size.
@@ -197,13 +204,11 @@ Calculations by the `probabilist` agent (`.claude/agents/probabilist.md`) on 1,1
   country), the return excluding the jackpot is about 30% of the stake for Lotto and 19% for EuroMillions. Unshared,
   a grid only breaks even with a jackpot of about €8.5M (Lotto) or €282M (EuroMillions, **above the €250M cap**:
   never reached).
-- **The filter is not neutral per number.** Under the default setting the most played numbers (7, small numbers)
-  appear slightly less often in our grids, by design. Only "Hasard pur" is uniform per number.
 - **Sharing.** E[share] = (1 − e^{−λ})/λ. In the Belgian data, Lotto draws made only of numbers ≤ 31 (45 draws) have
   about 1.5× more rank-5 winners than the other draws (Spearman ρ = 0.48 between "numbers ≤ 31" and winners/expected).
 
-Each series shows these figures (`analysis` field of a generation: seeded Monte-Carlo simulation of 200,000 draws
-compared with the exact formula for independent grids). The *Algorithmes* page shows the exact table per rank
+Each series shows these figures (`analysis` field of a generation: exact computation for generated series; a seeded
+Monte-Carlo simulation of 100,000 draws only for user grids that share numbers). The *Algorithmes* page shows the exact table per rank
 (`GET /api/{game}/probabilities`).
 
 ## 5. Evaluating the algorithms (backtest)

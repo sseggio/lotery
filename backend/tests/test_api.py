@@ -60,7 +60,7 @@ def test_generation_analysis_and_probabilities(client):
     seven = client.post("/api/lotto/generate", json={"n_grids": 7}).json()
     assert len(seven["grids"]) == 7 and seven["analysis"]["p_at_least_one_prize"] > 0.6
     assert client.post("/api/lotto/generate", json={"n_grids": 8}).status_code == 422
-    assert client.post("/api/euromillions/generate", json={"n_grids": 7}).status_code == 422
+    assert client.post("/api/euromillions/generate", json={"n_grids": 11}).status_code == 422
     pr = client.get("/api/lotto/probabilities").json()
     assert [t["tier"] for t in pr["tiers"]][0] == "6"
     assert pr["tiers"][0]["one_in"] == 8145060
